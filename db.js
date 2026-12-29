@@ -2,13 +2,20 @@
 let conn;
 function open() {
   return conn ??= new Promise((ok, no) => {
-    const r = indexedDB.open('kalorien', 1);
-    r.onupgradeneeded = () => {
-      r.result.createObjectStore('entries', { keyPath: 'id' }).createIndex('date', 'date');
-      r.result.createObjectStore('weights', { keyPath: 'date' });
-      r.result.createObjectStore('settings');
+    const r = indexedDB.open('kalorien', 2);
+    r.onupgradeneeded = ev => {
+      const d = r.result;
+      if (ev.oldVersion < 1) {
+        d.createObjectStore('entries', { keyPath: 'id' }).createIndex('date', 'date');
+        d.createObjectStore('weights', { keyPath: 'date' });
+        d.createObjectStore('settings');
+      }
+      if (ev.oldVersion < 2) {
+        d.createObjectStore('steps', { keyPath: 'date' });
+        d.createObjectStore('workouts', { keyPath: 'id' }).createIndex('date', 'date');
+      }
     };
-    r.onsuccess = () => { r.result.onclose = () => { conn = undefined; }; ok(r.result); };
+    r.onsuccess = () => { r.result.onversionchange = () => { r.result.close(); conn = undefined; }; r.result.onclose = () => { conn = undefined; }; ok(r.result); };
     r.onerror = () => { conn = undefined; no(r.error); };
   });
 }
@@ -27,6 +34,14 @@ export const deleteEntry = id => tx('entries', 'readwrite', t => t.objectStore('
 export const allWeights = () => tx('weights', 'readonly', t => t.objectStore('weights').getAll());
 export const putWeight = w => tx('weights', 'readwrite', t => t.objectStore('weights').put(w));
 export const deleteWeight = date => tx('weights', 'readwrite', t => t.objectStore('weights').delete(date));
+export const stepsOn = date => tx('steps', 'readonly', t => t.objectStore('steps').get(date));
+export const allSteps = () => tx('steps', 'readonly', t => t.objectStore('steps').getAll());
+export const putSteps = s => tx('steps', 'readwrite', t => t.objectStore('steps').put(s));
+export const deleteSteps = date => tx('steps', 'readwrite', t => t.objectStore('steps').delete(date));
+export const workoutsOn = date => tx('workouts', 'readonly', t => t.objectStore('workouts').index('date').getAll(date));
+export const allWorkouts = () => tx('workouts', 'readonly', t => t.objectStore('workouts').getAll());
+export const putWorkout = w => tx('workouts', 'readwrite', t => t.objectStore('workouts').put(w));
+export const deleteWorkout = id => tx('workouts', 'readwrite', t => t.objectStore('workouts').delete(id));
 export const getSetting = k => tx('settings', 'readonly', t => t.objectStore('settings').get(k));
 export const setSetting = (k, v) => tx('settings', 'readwrite', t => t.objectStore('settings').put(v, k));
 // Profil, Ziel und (falls neu) Gewicht gemeinsam speichern.
@@ -35,9 +50,11 @@ export const saveProfile = (profile, goals, weight) => tx(['settings', 'weights'
   if (weight) t.objectStore('weights').put(weight);
 });
 // Alles oder nichts: schlägt ein Schritt fehl, bleibt der alte Stand erhalten.
-export const replaceAll = ({ entries, weights, goals, profile }) => tx(['entries', 'weights', 'settings'], 'readwrite', t => {
+export const replaceAll = ({ entries, weights, steps, workouts, goals, profile }) => tx(['entries', 'weights', 'settings', 'steps', 'workouts'], 'readwrite', t => {
   const e = t.objectStore('entries'), w = t.objectStore('weights'), s = t.objectStore('settings');
-  e.clear(); w.clear();
+  const st = t.objectStore('steps'), wo = t.objectStore('workouts');
+  e.clear(); w.clear(); st.clear(); wo.clear();
+  steps.forEach(x => st.put(x)); workouts.forEach(x => wo.put(x));
   entries.forEach(x => e.put(x)); weights.forEach(x => w.put(x));
   if (goals) s.put(goals, 'goals'); else s.delete('goals');
   if (profile) s.put(profile, 'profile'); else s.delete('profile');

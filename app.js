@@ -1,6 +1,6 @@
 import * as db from './db.js';
 import { startScan, validCode, lookup } from './scan.js';
-import { MEALS, isoDate, toDate, addDays, parseNum, totals, sum, history, checkBackup, niceTicks, energy, ageOn, validDate, ACTIVITY } from './core.js';
+import { MEALS, isoDate, toDate, addDays, parseNum, totals, sum, history, checkBackup, niceTicks, energy, ageOn, validDate, ACTIVITY, SPORTS, sportKcal, movement, parseSteps } from './core.js';
 
 const $ = s => document.querySelector(s);
 const view = $('#view'), sheet = $('#sheet'), toastEl = $('#toast');
@@ -56,7 +56,11 @@ async function load() {
 
 // ---------- Tag ----------
 async function dayView() {
-  const [entries, { goals }, notice] = await Promise.all([db.entriesOn(day), load(), noticeCard()]);
+  const [entries, { goals: base, weights, profile }, notice, stepRow, workouts] = await Promise.all([db.entriesOn(day), load(), noticeCard(), db.stepsOn(day), db.workoutsOn(day)]);
+  workouts.sort((a, b) => a.created - b.created);
+  const kgThen = (weights.findLast(w => w.date <= day) ?? weights[0])?.kg, sportIn = !!(base?.auto && profile?.sport);
+  const move = movement(stepRow?.steps, workouts, kgThen, profile, sportIn);
+  const goals = base && { ...base, kcal: base.kcal + move.total };
   entries.sort((a, b) => a.created - b.created);
   const s = sum(entries), left = goals ? Math.round(goals.kcal) - Math.round(s.kcal) : null;
   const label = day === today ? 'Heute' : day === addDays(today, -1) ? 'Gestern' : day === addDays(today, 1) ? 'Morgen' : null;
@@ -71,7 +75,7 @@ async function dayView() {
     notice,
     h('section', { class: 'summary' },
       goals
-        ? ring(s.kcal, goals.kcal, left)
+        ? ring(s.kcal, goals.kcal, left, move.total)
         : [h('p', { class: 'hero' }, h('strong', {}, fmt(s.kcal)), ' kcal gegessen'),
           h('button', { class: 'primary', onclick: profileSheet }, 'Bedarf berechnen'),
           h('button', { class: 'secondary', onclick: goalSheet }, 'Ziel selbst festlegen')],
@@ -84,9 +88,10 @@ async function dayView() {
           h('button', { class: 'round add', 'aria-label': `${name}: Eintrag hinzufügen`, onclick: () => pickSheet(key) }, '+')),
         list.length > 0 && h('ul', {}, list.map(e => h('li', {}, h('button', { class: 'row', onclick: () => entrySheet(key, e) },
           h('span', {}, e.name, e.grams != null && h('small', {}, `${fmt(e.grams, 1)} g`)), h('b', {}, `${fmt(totals(e).kcal)}`))))));
-    })];
+    }),
+    moveCard(stepRow?.steps, workouts, move, kgThen, sportIn)];
 }
-function ring(eaten, goal, left) {
+function ring(eaten, goal, left, moved) {
   const R = 84, C = 2 * Math.PI * R, share = Math.min(1, eaten / goal), over = left < 0;
   const arc = h('circle', { class: `arc${over ? ' over' : ''}`, cx: 100, cy: 100, r: R, transform: 'rotate(-90 100 100)', 'stroke-dasharray': `${(share * C).toFixed(1)} ${C.toFixed(1)}` });
   return h('div', { class: 'ringrow' },
@@ -95,7 +100,7 @@ function ring(eaten, goal, left) {
         h('circle', { class: 'track', cx: 100, cy: 100, r: R }), share > 0 && arc),
       h('p', {}, h('strong', {}, fmt(Math.abs(left))), h('span', {}, over ? 'kcal zu viel' : 'kcal übrig'))),
     h('dl', {}, h('div', {}, h('dt', {}, 'Gegessen'), h('dd', {}, `${fmt(eaten)} kcal`)), h('div', {}, h('dt', {}, 'Tagesziel'), h('dd', {}, `${fmt(goal)} kcal`)),
-      h('div', {}, h('dt', {}, 'Anteil'), h('dd', {}, `${fmt(eaten / goal * 100)} %`))));
+      h('div', {}, h('dt', {}, moved ? 'davon Bewegung' : 'Anteil'), h('dd', {}, moved ? `+${fmt(moved)} kcal` : `${fmt(eaten / goal * 100)} %`))));
 }
 function bar(v, max, name, over = false) {
   const fill = h('i'); fill.style.width = `${Math.min(100, max > 0 ? v / max * 100 : 0)}%`;
@@ -150,6 +155,69 @@ function read(form, name, label, { required = false, max = 5000, min = 0, thousa
   return v;
 }
 const hints = fn => async form => { try { return await fn(form); } catch (e) { if (e instanceof Hint) return e.message; throw e; } };
+
+// ---------- Bewegung ----------
+function moveCard(steps, workouts, move, kgThen, sportIn) {
+  const stepNote = steps == null ? 'Noch nicht eingetragen' : !kgThen ? 'Für die Kalorien fehlt dein Gewicht' : move.extra ? `${fmt(move.extra)} über deinem Alltag` : `Bis ${fmt(move.included + move.inSport)} schon eingerechnet`;
+  return h('section', { class: 'meal' },
+    h('div', { class: 'mealhead' }, h('h2', {}, 'Bewegung'), move.total > 0 && h('span', {}, `+${fmt(move.total)} kcal`),
+      h('button', { class: 'round add', 'aria-label': 'Training hinzufügen', onclick: () => workoutSheet(kgThen) }, '+')),
+    h('ul', {}, h('li', {}, h('button', { class: 'row', onclick: () => stepSheet(steps) }, h('span', {}, steps == null ? 'Schritte' : `${fmt(steps)} Schritte`, h('small', {}, stepNote)), h('b', {}, steps == null ? 'Eintragen' : `+${fmt(move.stepKcal)}`))),
+      workouts.map(w => h('li', {}, h('button', { class: 'row', onclick: () => workoutSheet(kgThen, w) }, h('span', {}, SPORTS.find(s => s[0] === w.type)[1], h('small', {}, `${fmt(w.minutes)} Minuten`)), h('b', {}, sportIn ? 'enthalten' : `+${fmt(w.kcal)}`))))),
+    sportIn && workouts.length > 0 && h('div', { class: 'foot' }, h('p', { class: 'muted' }, 'Unter „Ich“ ist regelmäßiger Sport schon eingerechnet. Damit er nicht doppelt zählt, erhöht das Training dein Ziel nicht.'),
+      h('button', { class: 'link', onclick: () => guard(async () => { await db.setSetting('profile', { ...await db.getSetting('profile'), sport: false }); render(); toast('Training zählt jetzt einzeln'); }) }, 'Training einzeln zählen')));
+}
+function stepSheet(steps) {
+  const date = day, msg = h('p', { class: 'status', role: 'status' });
+  const paste = async () => {
+    let n = null;
+    try { n = parseSteps(await navigator.clipboard.readText()); } catch (e) { console.warn(e); msg.textContent = 'Das Einfügen wurde nicht erlaubt. Du kannst die Zahl auch eintippen.'; return; }
+    if (n == null) { msg.textContent = 'In der Zwischenablage steht keine Schrittzahl. Führe zuerst den Kurzbefehl aus.'; return; }
+    form.elements.steps.value = n; msg.textContent = `${fmt(n)} Schritte eingefügt. Tippe auf „Sichern“.`;
+  };
+  const step = (...t) => h('li', {}, ...t), b = t => h('b', {}, t);
+  const form = openSheet('Schritte', [
+    date === today && h('div', { class: 'two' }, h('a', { class: 'primary button', href: `shortcuts://run-shortcut?name=${encodeURIComponent('Kalorien Schritte')}` }, '1. Holen'), h('button', { type: 'button', class: 'secondary', onclick: paste }, '2. Einfügen')),
+    date === today && h('p', { class: 'muted' }, 'Tippe auf „Holen“, kehre dann oben links zu dieser App zurück und tippe auf „Einfügen“.'), msg,
+    field('Schritte', 'steps', steps, null, { inputmode: 'numeric' }),
+    date === today && h('details', {}, h('summary', {}, 'Kurzbefehl einmalig einrichten'),
+      h('p', {}, 'Web-Apps dürfen Apple Health nicht selbst lesen. Ein Kurzbefehl auf deinem iPhone holt die Zahl.'),
+      h('ol', {}, step('Öffne die App ', b('Kurzbefehle'), ' und tippe auf „+“.'),
+        step('Füge ', b('Health-Messungen suchen'), ' hinzu. Typ: ', b('Schritte'), ', Startdatum: ', b('ist heute'), ', Gruppieren nach: ', b('Tag'), '.'),
+        step('Füge ', b('Statistik berechnen'), ' hinzu und wähle ', b('Summe'), '.'),
+        step('Füge ', b('In Zwischenablage kopieren'), ' hinzu.'),
+        step('Nenne den Kurzbefehl genau ', b('Kalorien Schritte'), ' und führe ihn einmal aus. Erlaube dabei den Zugriff auf Health.')),
+      h('p', {}, '„Gruppieren nach: Tag“ ist wichtig, sonst können iPhone und Apple Watch doppelt zählen.'))].filter(Boolean),
+  hints(async f => {
+    const n = read(f, 'steps', 'Schritte', { max: 150000, thousands: true });
+    if (n == null) await db.deleteSteps(date); else await db.putSteps({ date, steps: Math.round(n) });
+  }));
+}
+function workoutSheet(kgThen, w) {
+  const date = day; let own = w ? w.kcal !== sportKcal(w.type, w.minutes, kgThen) : false;
+  const type = h('select', { name: 'type' }, SPORTS.map(([v, t]) => h('option', { value: v }, t))); type.value = w?.type ?? 'walk';
+  const note = h('p', { class: 'muted' });
+  const form = openSheet(w ? 'Training ändern' : 'Training', [h('label', { class: 'field wide' }, h('span', {}, 'Sportart'), type),
+    field('Dauer', 'minutes', de(w?.minutes), 'min', { inputmode: 'numeric' }), field('Kalorien', 'kcal', de(w?.kcal), 'kcal'), note,
+    w && h('button', { type: 'button', class: 'danger', onclick: () => guard(async () => {
+      await db.deleteWorkout(w.id); sheet.close(); render();
+      toast('Training gelöscht', { label: 'Rückgängig', run: () => guard(async () => { await db.putWorkout(w); render(); }) });
+    }) }, 'Training löschen')].filter(Boolean),
+  hints(async f => {
+    const minutes = read(f, 'minutes', 'Dauer in Minuten', { required: true, min: 1, max: 1440 }), kcal = read(f, 'kcal', 'Kalorien', { required: true, max: 10000, thousands: true });
+    await db.putWorkout({ id: w?.id ?? newId(), date: w?.date ?? date, type: type.value, minutes, kcal: Math.round(kcal), created: w?.created ?? Date.now() });
+  }));
+  const calc = () => {
+    const m = parseNum(form.elements.minutes.value), k = m > 0 ? sportKcal(type.value, m, kgThen) : null;
+    if (!own) form.elements.kcal.value = k ?? '';
+    note.textContent = type.value === 'other' ? 'Trage die verbrauchten Kalorien selbst ein, zum Beispiel die Aktivitätskalorien aus der Fitness-App.'
+      : !kgThen ? 'Trage zuerst dein Gewicht ein, dann schätzt die App die Kalorien.' : 'Geschätzt aus Sportart, Dauer und Gewicht. Hast du genauere Aktivitätskalorien aus der Fitness-App, trage sie hier ein.';
+  };
+  form.elements.kcal.addEventListener('input', () => { own = form.elements.kcal.value.trim() !== ''; });
+  form.elements.minutes.addEventListener('input', calc);
+  type.addEventListener('change', () => { own = false; calc(); });
+  calc();
+}
 
 // Historie: entsteht aus den vorhandenen Einträgen, je Lebensmittel zählt der neueste Stand.
 let order = 'recent';
@@ -334,7 +402,7 @@ async function profileSheet() {
     field('Geburtsdatum', 'birth', p?.birth, null, { type: 'date', max: today, inputmode: null }),
     select('Geschlecht (für die Formel)', 'sex', p?.sex, [['', 'Bitte wählen'], ['w', 'Weiblich'], ['m', 'Männlich']]),
     select('Alltag und Beruf', 'pal', p?.pal, [['', 'Bitte wählen'], ...ACTIVITY]),
-    h('label', { class: 'field' }, h('span', {}, 'Sport an 4 bis 5 Tagen pro Woche, je 30 bis 60 Minuten'), sport),
+    h('label', { class: 'field' }, h('span', {}, 'Sport an 4 bis 5 Tagen pro Woche fest einrechnen (nur ankreuzen, wenn du Trainings nicht einzeln einträgst)'), sport),
     select('Ziel', 'aim', p?.aim ?? 'keep', [['keep', 'Gewicht halten'], ['lose', 'Abnehmen (500 kcal weniger pro Tag)']])],
   hints(async f => {
     const kgNow = read(f, 'kg', 'Gewicht', { required: true, min: 20, max: 500 }), height = read(f, 'height', 'Größe in cm', { required: true, min: 100, max: 250 });
@@ -399,7 +467,7 @@ async function settingsView() {
     h('section', { class: 'summary' }, h('h2', {}, 'Tagesziel'), h('p', {}, goals ? `${fmt(goals.kcal)} kcal pro Tag${goals.auto ? ', berechnet aus „Ich“' : ''}` : 'Noch nicht festgelegt'),
       h('button', { class: 'secondary', onclick: goalSheet }, goals ? 'Ziel ändern' : 'Ziel festlegen')),
     h('section', { class: 'summary' }, h('h2', {}, 'Sicherung'),
-      h('p', {}, 'Die Datei enthält alle Einträge, dein Gewicht und deine Angaben unter „Ich“. Lege sie dort ab, wo nur du Zugriff hast.'),
+      h('p', {}, 'Die Datei enthält alle Mahlzeiten, Schritte und Trainings, dein Gewicht und deine Angaben unter „Ich“. Lege sie dort ab, wo nur du Zugriff hast.'),
       h('p', { class: 'muted' }, last ? `Letzte Sicherung: ${shortDate(isoDate(new Date(last)))}` : 'Noch keine Sicherung erstellt'),
       h('button', { class: 'primary', onclick: exportBackup }, 'Sicherungsdatei erstellen'),
       h('button', { class: 'secondary', onclick: () => file.click() }, 'Sicherung einspielen'), file),
@@ -411,8 +479,8 @@ async function settingsView() {
 }
 async function exportBackup() {
   try {
-    const [entries, weights, goals, profile] = await Promise.all([db.allEntries(), db.allWeights(), db.getSetting('goals'), db.getSetting('profile')]);
-    const file = new File([JSON.stringify({ app: 'kalorien', version: 1, created: new Date().toISOString(), goals: goals ?? null, profile: profile ?? null, entries, weights })], `kalorien-sicherung-${isoDate()}.json`, { type: 'application/json' });
+    const [entries, weights, steps, workouts, goals, profile] = await Promise.all([db.allEntries(), db.allWeights(), db.allSteps(), db.allWorkouts(), db.getSetting('goals'), db.getSetting('profile')]);
+    const file = new File([JSON.stringify({ app: 'kalorien', version: 1, created: new Date().toISOString(), goals: goals ?? null, profile: profile ?? null, entries, weights, steps, workouts })], `kalorien-sicherung-${isoDate()}.json`, { type: 'application/json' });
     if (navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file] });
     else {
       const url = URL.createObjectURL(file);
@@ -427,10 +495,10 @@ async function importBackup(file) {
   let data;
   try { data = checkBackup(JSON.parse(await file.text())); }
   catch (e) { return toast(e instanceof SyntaxError ? 'Die Datei ist nicht lesbar.' : e.message); }
-  const [e, w] = await Promise.all([db.allEntries(), db.allWeights()]);
+  const [e, w, t] = await Promise.all([db.allEntries(), db.allWeights(), db.allWorkouts()]);
   const n = (x, one, many) => `${fmt(x)} ${x === 1 ? one : many}`;
-  openSheet('Sicherung', [h('p', {}, `Die Datei enthält ${n(data.entries.length, 'Mahlzeit', 'Mahlzeiten')} und ${n(data.weights.length, 'Gewichtswert', 'Gewichtswerte')}.`),
-    h('p', {}, `Sie ersetzt alles, was jetzt in der App steht: ${n(e.length, 'Mahlzeit', 'Mahlzeiten')} und ${n(w.length, 'Gewichtswert', 'Gewichtswerte')}.`)],
+  openSheet('Sicherung', [h('p', {}, `Die Datei enthält ${n(data.entries.length, 'Mahlzeit', 'Mahlzeiten')}, ${n(data.workouts.length, 'Training', 'Trainings')} und ${n(data.weights.length, 'Gewichtswert', 'Gewichtswerte')}.`),
+    h('p', {}, `Sie ersetzt alles, was jetzt in der App steht: ${n(e.length, 'Mahlzeit', 'Mahlzeiten')}, ${n(t.length, 'Training', 'Trainings')} und ${n(w.length, 'Gewichtswert', 'Gewichtswerte')}.`)],
   async () => { await db.replaceAll(data); toast('Sicherung eingespielt'); }, 'Ersetzen');
 }
 

@@ -52,11 +52,17 @@ export function checkBackup(d) {
       base: Object.fromEntries(NUTRIENTS.map(k => [k, e.base[k] ?? null])) };
   });
   const weights = d.weights.map(w => { if (!w || !validDate(w.date) || !num(w.kg, 500) || w.kg < 20) bad(); return { date: w.date, kg: w.kg }; });
+  const list = v => v == null ? [] : Array.isArray(v) ? v : bad();
+  const steps = list(d.steps).map(s => { if (!s || !validDate(s.date) || !num(s.steps, 150000)) bad(); return { date: s.date, steps: s.steps }; });
+  const workouts = list(d.workouts).map(w => {
+    if (!w || typeof w.id !== 'string' || !validDate(w.date) || !SPORTS.some(s => s[0] === w.type) || !num(w.minutes, 1440) || !num(w.kcal, 10000) || !num(w.created, 1e14)) bad();
+    return { id: w.id, date: w.date, type: w.type, minutes: w.minutes, kcal: w.kcal, created: w.created };
+  });
   const g = d.goals ?? null;
   if (g && (!num(g.kcal, 20000) || !['protein', 'carbs', 'fat'].every(k => opt(g[k], 5000)))) bad();
   const p = d.profile ?? null;
   if (p && !checkProfile(p)) bad();
-  return { entries, weights, goals: g && { ...Object.fromEntries(NUTRIENTS.map(k => [k, g[k] ?? null])), auto: g.auto === true },
+  return { entries, weights, steps, workouts, goals: g && { ...Object.fromEntries(NUTRIENTS.map(k => [k, g[k] ?? null])), auto: g.auto === true },
     profile: p && { birth: p.birth, height: p.height, sex: p.sex, pal: p.pal, sport: p.sport, aim: p.aim } };
 }
 
@@ -80,6 +86,30 @@ export function energy(p, kg, today) {
   if (p.aim === 'lose' && bmi < 18.5) note = 'underweight';
   else if (p.aim === 'lose') { goal = need - 500; if (goal < rest) { goal = rest; note = 'floor'; } }
   return { rest: ten(rest), need: ten(need), goal: ten(goal), note };
+}
+// [Schlüssel, Name, MET, Schritte pro Minute]. MET: Compendium of Physical Activities 2024.
+export const SPORTS = [['walk', 'Zügig gehen', 3.8, 100], ['run', 'Joggen', 7.5, 160], ['hike', 'Wandern', 6, 100], ['bike', 'Radfahren', 7, 0], ['ergo', 'Heimtrainer (Rad)', 6.8, 0],
+  ['gym', 'Krafttraining', 3.5, 0], ['hiit', 'Intervalltraining (HIIT)', 7, 0], ['swim', 'Schwimmen', 5.8, 0], ['ellip', 'Crosstrainer', 5, 0], ['row', 'Rudergerät', 5, 0],
+  ['soccer', 'Fußball', 7, 0], ['tennis', 'Tennis', 6.8, 0], ['badminton', 'Badminton', 5.5, 0], ['yoga', 'Yoga', 2.3, 0], ['other', 'Anderes', null, 0]];
+// Nur der Mehrverbrauch: 1 MET (Ruhe) steckt schon im Tagesbedarf.
+export const sportKcal = (type, minutes, kg) => { const met = SPORTS.find(s => s[0] === type)?.[2]; return met && kg ? Math.round((met - 1) * kg * minutes / 60) : null; };
+// So viele Schritte gelten je Alltag als schon enthalten (Stufen nach Tudor-Locke, Zuordnung ist eine Annahme).
+const INCLUDED = { 1.25: 2500, 1.45: 5000, 1.65: 7500, 1.85: 10000, 2.2: 12500 };
+export function movement(steps, workouts, kg, profile, sportIncluded) {
+  const included = INCLUDED[profile?.pal] ?? 5000;
+  const inSport = workouts.reduce((n, w) => n + (SPORTS.find(s => s[0] === w.type)?.[3] ?? 0) * w.minutes, 0);
+  const extra = Math.max(0, (steps ?? 0) - included - inSport);
+  // 100 Schritte pro Minute entsprechen etwa 3 MET, abzüglich Ruhe also 2.
+  const stepKcal = kg ? Math.round(2 * kg * extra / 6000) : 0;
+  const sport = sportIncluded ? 0 : workouts.reduce((n, w) => n + w.kcal, 0);
+  return { included, inSport, extra, stepKcal, sport, total: stepKcal + sport };
+}
+// Zahl aus der Zwischenablage, z. B. "8421", "8.421", "8421,0"; sonst null.
+export function parseSteps(text) {
+  const s = String(text).trim().replace(/\s/g, '');
+  if (!/^\d[\d.,]*$/.test(s)) return null;
+  const n = Number(s.replace(/[.,]\d{1,2}$|[.,]\d{4,}$/, '').replace(/[.,]/g, ''));
+  return n <= 150000 ? n : null;
 }
 const checkProfile = p => validDate(p.birth) && num(p.height, 250) && p.height >= 100 && ['m', 'w'].includes(p.sex) &&
   ACTIVITY.some(a => a[0] === p.pal) && typeof p.sport === 'boolean' && ['keep', 'lose'].includes(p.aim);
