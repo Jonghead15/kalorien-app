@@ -12,7 +12,7 @@ const shortDate = iso => toDate(iso).toLocaleDateString('de-DE', { day: '2-digit
 const newId = () => crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 function h(tag, attrs = {}, ...kids) {
-  const svg = ['svg', 'path', 'line', 'circle', 'text', 'g', 'rect'].includes(tag);
+  const svg = ['svg', 'path', 'line', 'circle', 'text', 'g'].includes(tag);
   const el = svg ? document.createElementNS('http://www.w3.org/2000/svg', tag) : document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
     if (v == null || v === false) continue;
@@ -23,6 +23,9 @@ function h(tag, attrs = {}, ...kids) {
   el.append(...kids.flat().filter(k => k != null && k !== false));
   return el;
 }
+
+const MACROS = [['protein', 'Eiweiß'], ['carbs', 'Kohlenhydrate'], ['fat', 'Fett']];
+const persist = () => navigator.storage?.persist?.().catch(() => {});
 
 let tab = 'day', day = isoDate(), today = day, range = 90, drawId = 0;
 
@@ -66,22 +69,21 @@ async function dayView() {
   const s = sum(entries), left = goals ? Math.round(goals.kcal) - Math.round(s.kcal) : null;
   const label = day === today ? 'Heute' : day === addDays(today, -1) ? 'Gestern' : day === addDays(today, 1) ? 'Morgen' : null;
   const go = n => () => { day = addDays(day, n); render(); };
-  return [
-    h('header', { class: 'dayhead' },
+  return [h('header', { class: 'band' },
+    h('div', { class: 'dayhead' },
       h('button', { class: 'round', 'aria-label': 'Vorheriger Tag', onclick: go(-1) }, '‹'),
       h('div', {}, h('h1', {}, label ?? toDate(day).toLocaleDateString('de-DE', { weekday: 'long' })),
         label ? h('p', {}, longDate(day)) : h('p', {}, shortDate(day))),
       h('button', { class: 'round', 'aria-label': 'Nächster Tag', onclick: go(1) }, '›')),
-    label !== 'Heute' && h('button', { class: 'link center', onclick: () => { day = today; render(); } }, 'Zu heute springen'),
-    notice,
-    h('section', { class: 'summary' },
-      goals
-        ? ring(s.kcal, goals.kcal, left, move.total)
-        : [h('p', { class: 'hero' }, h('strong', {}, fmt(s.kcal)), ' kcal gegessen'),
-          h('button', { class: 'primary', onclick: profileSheet }, 'Bedarf berechnen'),
-          h('button', { class: 'secondary', onclick: goalSheet }, 'Ziel selbst festlegen')],
-      h('div', { class: 'macros' }, [['protein', 'Eiweiß'], ['carbs', 'Kohlenhydrate'], ['fat', 'Fett']].map(([k, n]) =>
+    label !== 'Heute' && h('button', { class: 'link center', onclick: () => { day = today; render(); } }, 'Zu heute'),
+    goals
+      ? ring(s.kcal, goals.kcal, left, move.total)
+      : [h('p', { class: 'hero' }, h('strong', {}, fmt(s.kcal)), ' kcal gegessen'),
+        h('button', { class: 'primary', onclick: profileSheet }, 'Bedarf berechnen'),
+        h('button', { class: 'secondary', onclick: goalSheet }, 'Ziel selbst festlegen')],
+    h('div', { class: 'macros' }, MACROS.map(([k, n]) =>
         h('div', {}, h('span', {}, n), h('b', {}, entries.length && entries.every(e => e.base[k] == null) ? '–' : `${fmt(s[k])} g`), goals?.[k] ? [bar(s[k], goals[k], n), h('small', {}, `Ziel ${fmt(goals[k])} g`)] : null)))),
+    notice,
     ...MEALS.map(([key, name]) => {
       const list = entries.filter(e => e.meal === key);
       return h('section', { class: 'meal' },
@@ -101,11 +103,11 @@ function ring(eaten, goal, left, moved) {
         h('circle', { class: 'track', cx: 100, cy: 100, r: R }), share > 0 && arc),
       h('p', {}, h('strong', {}, fmt(Math.abs(left))), h('span', {}, over ? 'kcal zu viel' : 'kcal übrig'))),
     h('dl', {}, h('div', {}, h('dt', {}, 'Gegessen'), h('dd', {}, `${fmt(eaten)} kcal`)), h('div', {}, h('dt', {}, 'Tagesziel'), h('dd', {}, `${fmt(goal)} kcal`)),
-      h('div', {}, h('dt', {}, moved ? 'davon Bewegung' : 'Anteil'), h('dd', {}, moved ? `+${fmt(moved)} kcal` : `${fmt(eaten / goal * 100)} %`))));
+      moved > 0 && h('div', {}, h('dt', {}, 'davon Bewegung'), h('dd', {}, `+${fmt(moved)} kcal`))));
 }
-function bar(v, max, name, over = false) {
+function bar(v, max, name) {
   const fill = h('i'); fill.style.width = `${Math.min(100, max > 0 ? v / max * 100 : 0)}%`;
-  return h('div', { class: `bar${over ? ' over' : ''}`, role: 'img', 'aria-label': `${name}: ${fmt(v)} von ${fmt(max)}` }, fill);
+  return h('div', { class: 'bar', role: 'img', 'aria-label': `${name}: ${fmt(v)} von ${fmt(max)}` }, fill);
 }
 async function noticeCard() {
   const iphone = /iPhone|iPad|iPod/.test(navigator.userAgent);
@@ -155,6 +157,14 @@ function read(form, name, label, { required = false, max = 5000, min = 0, thousa
   }
   return v;
 }
+const macroFields = v => MACROS.map(([k, n]) => field(n, k, de(v[k]), 'g', { placeholder: 'optional' }));
+const readMacros = form => Object.fromEntries(MACROS.map(([k, n]) => [k, read(form, k, n, { max: 1000 })]));
+function deleteButton(label, done, remove, restore) {
+  return h('button', { type: 'button', class: 'danger', onclick: () => guard(async () => {
+    await remove(); sheet.close(); render();
+    toast(done, { label: 'Rückgängig', run: () => guard(async () => { await restore(); render(); }) });
+  }) }, label);
+}
 const hints = fn => async form => { try { return await fn(form); } catch (e) { if (e instanceof Hint) return e.message; throw e; } };
 
 // ---------- Bewegung ----------
@@ -165,13 +175,13 @@ function moveCard(steps, workouts, move, kgThen, sportIn) {
       h('button', { class: 'round add', 'aria-label': 'Training hinzufügen', onclick: () => workoutSheet(kgThen) }, '+')),
     h('ul', {}, h('li', {}, h('button', { class: 'row', onclick: () => stepSheet(steps) }, h('span', {}, steps == null ? 'Schritte' : `${fmt(steps)} Schritte`, h('small', {}, stepNote)), h('b', {}, steps == null ? 'Eintragen' : `+${fmt(move.stepKcal)}`))),
       workouts.map(w => h('li', {}, h('button', { class: 'row', onclick: () => workoutSheet(kgThen, w) }, h('span', {}, SPORTS.find(s => s[0] === w.type)[1], h('small', {}, `${fmt(w.minutes)} Minuten`)), h('b', {}, sportIn ? 'enthalten' : `+${fmt(w.kcal)}`))))),
-    sportIn && workouts.length > 0 && h('div', { class: 'foot' }, h('p', { class: 'muted' }, 'Unter „Ich“ ist regelmäßiger Sport schon eingerechnet. Damit er nicht doppelt zählt, erhöht das Training dein Ziel nicht.'),
+    sportIn && workouts.length > 0 && h('div', { class: 'foot' }, h('p', { class: 'muted' }, 'Regelmäßiger Sport ist unter „Ich“ schon eingerechnet, deshalb erhöht das Training dein Ziel nicht.'),
       h('button', { class: 'link', onclick: () => guard(async () => { await db.setSetting('profile', { ...await db.getSetting('profile'), sport: false }); render(); toast('Training zählt jetzt einzeln'); }) }, 'Training einzeln zählen')));
 }
 function stepSheet(steps) {
   const date = day;
   const form = openSheet('Schritte', [field('Schritte', 'steps', steps, null, { inputmode: 'numeric' }),
-    h('p', { class: 'muted' }, `Schau in der Fitness- oder Health-App nach und trage die Zahl für ${date === today ? 'heute' : shortDate(date)} ein. Du kannst sie jederzeit überschreiben.`)],
+    h('p', { class: 'muted' }, `Stand für ${date === today ? 'heute' : shortDate(date)} aus der Fitness- oder Health-App. Ein neuer Wert ersetzt den alten.`)],
   hints(async f => {
     const n = read(f, 'steps', 'Schritte', { max: 150000, thousands: true });
     if (n == null) await db.deleteSteps(date); else await db.putSteps({ date, steps: Math.round(n) });
@@ -184,10 +194,7 @@ function workoutSheet(kgThen, w) {
   const note = h('p', { class: 'muted' });
   const form = openSheet(w ? 'Training ändern' : 'Training', [h('label', { class: 'field wide' }, h('span', {}, 'Sportart'), type),
     field('Dauer', 'minutes', de(w?.minutes), 'min', { inputmode: 'numeric' }), field('Kalorien', 'kcal', de(w?.kcal), 'kcal'), note,
-    w && h('button', { type: 'button', class: 'danger', onclick: () => guard(async () => {
-      await db.deleteWorkout(w.id); sheet.close(); render();
-      toast('Training gelöscht', { label: 'Rückgängig', run: () => guard(async () => { await db.putWorkout(w); render(); }) });
-    }) }, 'Training löschen')].filter(Boolean),
+    w && deleteButton('Training löschen', 'Training gelöscht', () => db.deleteWorkout(w.id), () => db.putWorkout(w))].filter(Boolean),
   hints(async f => {
     const minutes = read(f, 'minutes', 'Dauer in Minuten', { required: true, min: 1, max: 1440 }), kcal = read(f, 'kcal', 'Kalorien', { required: true, max: 10000, thousands: true });
     await db.putWorkout({ id: w?.id ?? newId(), date: w?.date ?? date, type: type.value, minutes, kcal: Math.round(kcal), created: w?.created ?? Date.now() });
@@ -195,8 +202,8 @@ function workoutSheet(kgThen, w) {
   const calc = () => {
     const m = parseNum(form.elements.minutes.value), k = m > 0 ? sportKcal(type.value, m, kgThen) : null;
     if (!own) form.elements.kcal.value = k ?? '';
-    note.textContent = type.value === 'other' ? 'Trage die verbrauchten Kalorien selbst ein, zum Beispiel die Aktivitätskalorien aus der Fitness-App.'
-      : !kgThen ? 'Trage zuerst dein Gewicht ein, dann schätzt die App die Kalorien.' : 'Geschätzt aus Sportart, Dauer und Gewicht. Hast du genauere Aktivitätskalorien aus der Fitness-App, trage sie hier ein.';
+    note.textContent = type.value === 'other' ? 'Trage die Aktivitätskalorien selbst ein, zum Beispiel aus der Fitness-App.'
+      : !kgThen ? 'Trage zuerst dein Gewicht ein, dann schätzt die App die Kalorien.' : 'Geschätzt aus Sportart, Dauer und Gewicht. Du kannst den Wert überschreiben.';
   };
   form.elements.kcal.addEventListener('input', () => { own = form.elements.kcal.value.trim() !== ''; });
   form.elements.minutes.addEventListener('input', calc);
@@ -252,7 +259,7 @@ async function pickSheet(meal, query = '') {
     seg.hidden = searching || !items.length; title.hidden = searching ? !hits.length : !items.length;
     foodTitle.hidden = foodList.hidden = !found.length; web.hidden = webNote.hidden = webList.hidden = !searching;
     foodList.replaceChildren(...found.map(foodRow));
-    empty.textContent = searching ? (hits.length || found.length || !foods.length ? '' : 'Dazu gibt es keinen Vorschlag. Suche online oder tippe auf „Neu eingeben“.') : items.length ? '' : 'Such nach einem Lebensmittel, scanne einen Barcode oder gib es selbst ein. Danach findest du es hier wieder.';
+    empty.textContent = searching ? (hits.length || found.length || !foods.length ? '' : 'Dazu gibt es keinen Vorschlag. Suche online oder tippe auf „Neu eingeben“.') : items.length ? '' : 'Such nach einem Lebensmittel oder scanne die Packung. Was du einträgst, steht beim nächsten Mal hier.';
     list.replaceChildren(...hits.map(({ e }) => {
       const id = added.get(e.id), text = `${e.grams != null ? `${fmt(e.grams, 1)} g · ` : ''}${fmt(totals(e).kcal)} kcal`;
       return h('li', {}, h('button', { class: 'row', 'aria-label': `${e.name}, Menge anpassen`, onclick: () => entrySheet(meal, null, { from: e }) }, h('span', {}, e.name, h('small', {}, text))),
@@ -307,19 +314,15 @@ async function entrySheet(meal, entry, { from, code: scanned, serving, back = ''
     status,
     h('label', { class: 'field wide' }, h('span', {}, 'Lebensmittel'), h('input', { name: 'name', value: entry?.name ?? '', autocomplete: 'off', maxlength: 120, placeholder: 'z. B. Haferflocken' })),
     h('p', { class: 'label' }, 'Nährwerte gelten für'), modes, portion, amount, total,
-    field('Kalorien', 'kcal', de(b.kcal), 'kcal'), field('Eiweiß', 'protein', de(b.protein), 'g', { placeholder: 'optional' }),
-    field('Kohlenhydrate', 'carbs', de(b.carbs), 'g', { placeholder: 'optional' }), field('Fett', 'fat', de(b.fat), 'g', { placeholder: 'optional' }),
-    entry && h('button', { type: 'button', class: 'danger', onclick: () => guard(async () => {
-      await db.deleteEntry(entry.id); sheet.close(); render();
-      toast(`„${entry.name}“ gelöscht`, { label: 'Rückgängig', run: () => guard(async () => { await db.putEntry(entry); render(); }) });
-    }) }, 'Eintrag löschen')].filter(Boolean);
+    field('Kalorien', 'kcal', de(b.kcal), 'kcal'), ...macroFields(b),
+    entry && deleteButton('Eintrag löschen', `„${entry.name}“ gelöscht`, () => db.deleteEntry(entry.id), () => db.putEntry(entry))].filter(Boolean);
   const form = openSheet(entry ? 'Eintrag ändern' : MEALS.find(m => m[0] === meal)[1], body, hints(async f => {
     const name = f.elements.name.value.trim();
     if (!name) { f.elements.name.focus(); return 'Bitte das Lebensmittel eintragen.'; }
     const grams = per100 ? read(f, 'grams', 'Menge', { required: true, min: 0.1 }) : null;
-    const base = { kcal: read(f, 'kcal', 'Kalorien', { required: true, thousands: true }), protein: read(f, 'protein', 'Eiweiß', { max: 1000 }), carbs: read(f, 'carbs', 'Kohlenhydrate', { max: 1000 }), fat: read(f, 'fat', 'Fett', { max: 1000 }) };
+    const base = { kcal: read(f, 'kcal', 'Kalorien', { required: true, thousands: true }), ...readMacros(f) };
     await db.putEntry({ id: entry?.id ?? newId(), date: entry?.date ?? date, meal, name, grams, base, code, created: entry?.created ?? Date.now() });
-    navigator.storage?.persist?.().catch(() => {});
+    persist();
   }), 'Sichern', entry ? undefined : () => pickSheet(meal, back));
   function sync() {
     modes.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x.dataset.v === String(per100)));
@@ -384,10 +387,10 @@ function scanView(form, onCode) {
 async function goalSheet() {
   const g = (await load()).goals ?? {};
   openSheet('Tagesziel', [field('Kalorien', 'kcal', de(g.kcal), 'kcal'),
-    ...[['protein', 'Eiweiß'], ['carbs', 'Kohlenhydrate'], ['fat', 'Fett']].map(([k, n]) => field(n, k, de(g[k]), 'g', { placeholder: 'optional' }))],
+    ...macroFields(g)],
   hints(async f => {
     const kcal = read(f, 'kcal', 'Kalorien', { required: true, min: 1, max: 20000, thousands: true });
-    await db.setSetting('goals', { kcal, auto: g.auto === true && kcal === g.kcal, protein: read(f, 'protein', 'Eiweiß', { max: 1000 }), carbs: read(f, 'carbs', 'Kohlenhydrate', { max: 1000 }), fat: read(f, 'fat', 'Fett', { max: 1000 }) });
+    await db.setSetting('goals', { kcal, auto: g.auto === true && kcal === g.kcal, ...readMacros(f) });
   }));
 }
 
@@ -396,32 +399,31 @@ async function weightView() {
   const { weights: all, profile, calc, goals } = await load(), last = all.at(-1);
   const shown = range ? all.filter(w => w.date >= addDays(today, -range)) : all;
   const diff = shown.length > 1 ? shown.at(-1).kg - shown[0].kg : null;
-  return [h('header', { class: 'pagehead' }, h('h1', {}, 'Gewicht')),
-    h('section', { class: 'summary' },
+  return [h('header', { class: 'band' }, h('h1', {}, 'Gewicht'),
       last ? [h('p', { class: 'hero' }, h('strong', {}, kg(last.kg)), ' kg'), h('p', { class: 'muted' }, `Gewogen am ${shortDate(last.date)}`)]
         : h('p', { class: 'muted' }, 'Trage dein erstes Gewicht ein. Ab zwei Einträgen siehst du hier den Verlauf.'),
       h('button', { class: 'primary', onclick: () => weightSheet(last) }, 'Gewicht eintragen')),
-    meCard(profile, calc, goals),
-    all.length > 1 && h('section', { class: 'summary' },
+    all.length > 1 && h('section', { class: 'block' },
       h('div', { class: 'seg', role: 'group', 'aria-label': 'Zeitraum' }, [[30, '30 Tage'], [90, '90 Tage'], [365, '1 Jahr'], [0, 'Alle']].map(([v, t]) =>
         h('button', { 'aria-pressed': String(range === v), onclick: () => { range = v; render(); } }, t))),
       shown.length > 1 ? chart(shown, diff) : h('p', { class: 'muted' }, 'In diesem Zeitraum gibt es weniger als zwei Einträge.')),
+    meCard(profile, calc, goals),
     all.length > 0 && h('section', { class: 'meal' }, h('div', { class: 'mealhead' }, h('h2', {}, 'Alle Einträge')),
       h('ul', {}, all.toReversed().map(w => h('li', {}, h('button', { class: 'row', onclick: () => weightSheet(w, true) }, h('span', {}, shortDate(w.date)), h('b', {}, `${kg(w.kg)} kg`))))))];
 }
 function meCard(p, calc, goals) {
-  if (!p) return h('section', { class: 'summary' }, h('h2', {}, 'Ich'),
-    h('p', {}, 'Trage Größe, Geschlecht und Alltag ein. Die App berechnet daraus deinen Kalorienbedarf für „Tag“.'),
+  if (!p) return h('section', { class: 'block' }, h('h2', {}, 'Ich'),
+    h('p', {}, 'Aus Größe, Alter, Geschlecht und Alltag berechnet die App deinen Kalorienbedarf.'),
     h('button', { class: 'primary', onclick: profileSheet }, 'Angaben eintragen'));
   const row = (k, v) => h('div', {}, h('dt', {}, k), h('dd', {}, v));
-  return h('section', { class: 'summary' }, h('h2', {}, 'Ich'),
+  return h('section', { class: 'block' }, h('h2', {}, 'Ich'),
     h('dl', {}, row('Alter', `${ageOn(p.birth, today)} Jahre`), row('Größe', `${fmt(p.height, 1)} cm`), row('Geschlecht', p.sex === 'm' ? 'Männlich' : 'Weiblich'),
       row('Alltag', `${ACTIVITY.find(a => a[0] === p.pal)[1]}${p.sport ? ', plus Sport' : ''}`),
       calc && [row('Ruheumsatz', `${fmt(calc.rest)} kcal`), row('Bedarf pro Tag', `${fmt(calc.need)} kcal`), row(p.aim === 'lose' ? 'Ziel: abnehmen' : 'Ziel: Gewicht halten', `${fmt(calc.goal)} kcal`)]),
     calc?.note === 'underweight' && h('p', {}, 'Dein Gewicht liegt unter dem Normalbereich (BMI unter 18,5). Die App rechnet deshalb ohne Abzug. Sprich vor dem Abnehmen mit deiner Ärztin oder deinem Arzt.'),
     calc?.note === 'floor' && h('p', {}, 'Der Abzug ist verkleinert, damit das Ziel nicht unter deinem Ruheumsatz liegt.'),
     calc && !goals?.auto && h('button', { class: 'secondary', onclick: () => guard(async () => { await db.setSetting('goals', { ...goals, kcal: calc.goal, auto: true }); render(); }) }, `${fmt(calc.goal)} kcal als Tagesziel nehmen`),
-    calc && h('p', { class: 'muted' }, goals?.auto ? 'Dein Tagesziel passt sich an, sobald du ein neues Gewicht einträgst. Die Werte sind Schätzungen und gelten nicht in Schwangerschaft, Stillzeit oder bei Krankheit.' : `Für „Tag“ gilt dein selbst gesetztes Ziel${goals ? ` von ${fmt(goals.kcal)} kcal` : ''}.`),
+    calc && h('p', { class: 'muted' }, goals?.auto ? 'Geschätzt, mit jedem neuen Gewicht neu berechnet. Gilt nicht in Schwangerschaft, Stillzeit oder bei Krankheit.' : `Für „Tag“ gilt dein selbst gesetztes Ziel${goals ? ` von ${fmt(goals.kcal)} kcal` : ''}.`),
     h('button', { class: 'secondary', onclick: profileSheet }, 'Angaben ändern'));
 }
 async function profileSheet() {
@@ -437,7 +439,7 @@ async function profileSheet() {
     field('Geburtsdatum', 'birth', p?.birth, null, { type: 'date', max: today, inputmode: null }),
     select('Geschlecht (für die Formel)', 'sex', p?.sex, [['', 'Bitte wählen'], ['w', 'Weiblich'], ['m', 'Männlich']]),
     select('Alltag und Beruf', 'pal', p?.pal, [['', 'Bitte wählen'], ...ACTIVITY]),
-    h('label', { class: 'field' }, h('span', {}, 'Sport an 4 bis 5 Tagen pro Woche fest einrechnen (nur ankreuzen, wenn du Trainings nicht einzeln einträgst)'), sport),
+    h('label', { class: 'field' }, h('span', {}, 'Sport an 4 bis 5 Tagen pro Woche fest einrechnen', h('small', {}, 'Nur, wenn du Trainings nicht einzeln einträgst')), sport),
     select('Ziel', 'aim', p?.aim ?? 'keep', [['keep', 'Gewicht halten'], ['lose', 'Abnehmen (500 kcal weniger pro Tag)']])],
   hints(async f => {
     const kgNow = read(f, 'kg', 'Gewicht', { required: true, min: 20, max: 500 }), height = read(f, 'height', 'Größe in cm', { required: true, min: 100, max: 250 });
@@ -449,7 +451,7 @@ async function profileSheet() {
     const profile = { birth, height, sex, pal, sport: f.elements.sport.checked, aim: f.elements.aim.value };
     const calc = energy(profile, kgNow, today);
     await db.saveProfile(profile, { protein: null, carbs: null, fat: null, ...goals, kcal: calc.goal, auto: true }, kgNow !== last?.kg ? { date: today, kg: kgNow } : null);
-    navigator.storage?.persist?.().catch(() => {});
+    persist();
     toast(`Tagesziel: ${fmt(calc.goal)} kcal`);
   }));
 }
@@ -481,16 +483,13 @@ function weightSheet(w, edit = false) {
   openSheet(edit ? 'Gewicht ändern' : 'Gewicht eintragen', [
     field('Gewicht', 'kg', edit ? de(w.kg) : '', 'kg', { placeholder: w ? de(w.kg) : '' }),
     field('Datum', 'date', edit ? w.date : today, null, { type: 'date', max: today, inputmode: null }),
-    edit && h('button', { type: 'button', class: 'danger', onclick: () => guard(async () => {
-      await db.deleteWeight(w.date); sheet.close(); render();
-      toast('Gewicht gelöscht', { label: 'Rückgängig', run: () => guard(async () => { await db.putWeight(w); render(); }) });
-    }) }, 'Eintrag löschen')].filter(Boolean),
+    edit && deleteButton('Eintrag löschen', 'Gewicht gelöscht', () => db.deleteWeight(w.date), () => db.putWeight(w))].filter(Boolean),
   hints(async f => {
     const v = read(f, 'kg', 'Gewicht', { required: true, min: 20, max: 500 }), date = f.elements.date.value;
     if (!date || date > today) return 'Bitte ein Datum wählen, das nicht in der Zukunft liegt.';
     await db.putWeight({ date, kg: v });
     if (edit && date !== w.date) await db.deleteWeight(w.date);
-    navigator.storage?.persist?.().catch(() => {});
+    persist();
   }));
 }
 
@@ -498,19 +497,19 @@ function weightSheet(w, edit = false) {
 async function settingsView() {
   const [{ goals }, last, persisted] = await Promise.all([load(), db.getSetting('lastBackup'), navigator.storage?.persisted?.() ?? false]);
   const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: e => { const f = e.target.files[0]; e.target.value = ''; if (f) importBackup(f); } });
-  return [h('header', { class: 'pagehead' }, h('h1', {}, 'Einstellungen')),
-    h('section', { class: 'summary' }, h('h2', {}, 'Tagesziel'), h('p', {}, goals ? `${fmt(goals.kcal)} kcal pro Tag${goals.auto ? ', berechnet aus „Ich“' : ''}` : 'Noch nicht festgelegt'),
+  return [h('header', { class: 'band' }, h('h1', {}, 'Einstellungen')),
+    h('section', { class: 'block' }, h('h2', {}, 'Tagesziel'), h('p', {}, goals ? `${fmt(goals.kcal)} kcal pro Tag${goals.auto ? ', berechnet aus „Ich“' : ''}` : 'Noch nicht festgelegt'),
       h('button', { class: 'secondary', onclick: goalSheet }, goals ? 'Ziel ändern' : 'Ziel festlegen')),
-    h('section', { class: 'summary' }, h('h2', {}, 'Sicherung'),
-      h('p', {}, 'Die Datei enthält alle Mahlzeiten, Schritte und Trainings, dein Gewicht und deine Angaben unter „Ich“. Lege sie dort ab, wo nur du Zugriff hast.'),
+    h('section', { class: 'block' }, h('h2', {}, 'Sicherung'),
+      h('p', {}, 'Die Datei enthält alles aus der App, auch deine Angaben unter „Ich“. Lege sie dort ab, wo nur du Zugriff hast.'),
       h('p', { class: 'muted' }, last ? `Letzte Sicherung: ${shortDate(isoDate(new Date(last)))}` : 'Noch keine Sicherung erstellt'),
       h('button', { class: 'primary', onclick: exportBackup }, 'Sicherungsdatei erstellen'),
       h('button', { class: 'secondary', onclick: () => file.click() }, 'Sicherung einspielen'), file),
-    h('section', { class: 'summary' }, h('h2', {}, 'Deine Daten'),
-      h('p', {}, 'Deine Einträge liegen nur auf diesem Gerät. Die App hat kein Konto, keine Werbung und keine Auswertung.'),
-      h('p', {}, 'Die Vorschläge beim Suchen kommen aus der App selbst. Nur bei einem neuen Barcode oder wenn du auf „Markenprodukte online suchen“ tippst, fragt sie Open Food Facts. Dorthin gehen die Barcode-Nummer oder dein Suchwort und technisch bedingt deine IP-Adresse. Das Kamerabild bleibt auf dem Gerät.'),
+    h('section', { class: 'block' }, h('h2', {}, 'Deine Daten'),
+      h('p', {}, 'Deine Einträge liegen nur auf diesem Gerät.'),
+      h('p', {}, 'Bei einem neuen Barcode und bei „Markenprodukte online suchen“ fragt die App Open Food Facts. Dorthin gehen dann die Nummer oder dein Suchwort und technisch bedingt deine IP-Adresse. Das Kamerabild bleibt auf dem Gerät.'),
       h('p', { class: 'muted' }, persisted ? 'Der Speicher ist vor automatischem Aufräumen geschützt.' : 'Das Gerät kann den Speicher bei Platzmangel aufräumen. Sichere deshalb regelmäßig.'),
-      h('p', { class: 'muted' }, 'Lebensmittel: Max Rubner-Institut (2025), ', h('a', { href: 'https://blsdb.de', target: '_blank', rel: 'noopener noreferrer' }, 'Bundeslebensmittelschlüssel (BLS) 4.0'), ', DOI 10.25826/Data20251217-134202-0, Lizenz ', h('a', { href: 'https://creativecommons.org/licenses/by/4.0/deed.de', target: '_blank', rel: 'noopener noreferrer' }, 'CC BY 4.0'), '. Gekürzt, gerundet und teils umbenannt. Portionsgrößen sind Richtwerte. Markenprodukte: ', h('a', { href: 'https://world.openfoodfacts.org', target: '_blank', rel: 'noopener noreferrer' }, 'Open Food Facts'), ', Lizenz ODbL. Barcode-Leser: zxing-wasm (MIT) mit ZXing-C++ (Apache 2.0).'))];
+      h('details', {}, h('summary', {}, 'Quellen und Lizenzen'), h('p', { class: 'muted' }, 'Lebensmittel: Max Rubner-Institut (2025), ', h('a', { href: 'https://blsdb.de', target: '_blank', rel: 'noopener noreferrer' }, 'Bundeslebensmittelschlüssel (BLS) 4.0'), ', DOI 10.25826/Data20251217-134202-0, Lizenz ', h('a', { href: 'https://creativecommons.org/licenses/by/4.0/deed.de', target: '_blank', rel: 'noopener noreferrer' }, 'CC BY 4.0'), '. Gekürzt, gerundet und teils umbenannt. Portionsgrößen sind Richtwerte. Markenprodukte: ', h('a', { href: 'https://world.openfoodfacts.org', target: '_blank', rel: 'noopener noreferrer' }, 'Open Food Facts'), ', Lizenz ODbL. Barcode-Leser: zxing-wasm (MIT) mit ZXing-C++ (Apache 2.0).')))];
 }
 async function exportBackup() {
   try {
