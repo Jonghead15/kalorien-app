@@ -1,0 +1,54 @@
+// Reine Rechen- und Prüffunktionen, ohne Oberfläche.
+export const MEALS = [['breakfast', 'Frühstück'], ['lunch', 'Mittagessen'], ['dinner', 'Abendessen'], ['snack', 'Snacks']];
+export const NUTRIENTS = ['kcal', 'protein', 'carbs', 'fat'];
+
+export const isoDate = (d = new Date()) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+export const toDate = iso => { const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d, 12); };
+export const addDays = (iso, n) => { const d = toDate(iso); d.setDate(d.getDate() + n); return isoDate(d); };
+export const validDate = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && isoDate(toDate(s)) === s;
+
+// Deutsche Eingabe: "82,5", "82.5"; bei ganzen Zahlen (kcal) ist "1.200" = 1200.
+export function parseNum(text, thousands = false) {
+  let s = String(text).trim().replace(/\s/g, '');
+  if (s === '') return null;
+  if (s.includes(',') || (thousands && /^\d{1,3}(\.\d{3})+$/.test(s))) s = s.replace(/\./g, '').replace(',', '.');
+  return /^\d+(\.\d*)?$|^\.\d+$/.test(s) ? Number(s) : NaN;
+}
+
+export function totals(e) {
+  const f = e.grams == null ? 1 : e.grams / 100;
+  return Object.fromEntries(NUTRIENTS.map(k => [k, e.base[k] == null ? null : e.base[k] * f]));
+}
+export function sum(entries) {
+  const r = { kcal: 0, protein: 0, carbs: 0, fat: 0 };
+  for (const e of entries) { const t = totals(e); for (const k of NUTRIENTS) r[k] += t[k] ?? 0; }
+  return r;
+}
+
+const num = (v, max) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= max;
+const opt = (v, max) => v == null || num(v, max);
+
+export function checkBackup(d) {
+  if (!d || d.app !== 'kalorien' || d.version !== 1 || !Array.isArray(d.entries) || !Array.isArray(d.weights))
+    throw new Error('Das ist keine Sicherungsdatei dieser App.');
+  const bad = () => { throw new Error('Die Sicherungsdatei ist beschädigt. Es wurde nichts geändert.'); };
+  const entries = d.entries.map(e => {
+    if (!e || typeof e.id !== 'string' || !validDate(e.date) || !MEALS.some(m => m[0] === e.meal) || typeof e.name !== 'string' ||
+      !e.base || !num(e.base.kcal, 20000) || !['protein', 'carbs', 'fat'].every(k => opt(e.base[k], 5000)) ||
+      !opt(e.grams, 20000) || !num(e.created, 1e14)) bad();
+    return { id: e.id, date: e.date, meal: e.meal, name: e.name, grams: e.grams ?? null, created: e.created,
+      base: Object.fromEntries(NUTRIENTS.map(k => [k, e.base[k] ?? null])) };
+  });
+  const weights = d.weights.map(w => { if (!w || !validDate(w.date) || !num(w.kg, 500) || w.kg < 20) bad(); return { date: w.date, kg: w.kg }; });
+  const g = d.goals ?? null;
+  if (g && (!num(g.kcal, 20000) || !['protein', 'carbs', 'fat'].every(k => opt(g[k], 5000)))) bad();
+  return { entries, weights, goals: g && Object.fromEntries(NUTRIENTS.map(k => [k, g[k] ?? null])) };
+}
+
+export function niceTicks(min, max, n = 4) {
+  const span = Math.max(max - min, 1), raw = span / n, p = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 5, 10].map(m => m * p).find(s => s >= raw);
+  const lo = Math.floor(min / step), hi = Math.max(Math.ceil(max / step), lo + 1);
+  return Array.from({ length: hi - lo + 1 }, (_, i) => Number(((lo + i) * step).toFixed(6)));
+}

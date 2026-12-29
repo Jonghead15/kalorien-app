@@ -1,0 +1,297 @@
+import * as db from './db.js';
+import { MEALS, isoDate, toDate, addDays, parseNum, totals, sum, checkBackup, niceTicks } from './core.js';
+
+const $ = s => document.querySelector(s);
+const view = $('#view'), sheet = $('#sheet'), toastEl = $('#toast');
+const fmt = (n, d = 0) => n.toLocaleString('de-DE', { maximumFractionDigits: d });
+const kg = n => n.toLocaleString('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const longDate = iso => toDate(iso).toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long' });
+const shortDate = iso => toDate(iso).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
+const newId = () => crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+function h(tag, attrs = {}, ...kids) {
+  const svg = ['svg', 'path', 'line', 'circle', 'text', 'g', 'rect'].includes(tag);
+  const el = svg ? document.createElementNS('http://www.w3.org/2000/svg', tag) : document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'value') el.value = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  el.append(...kids.flat().filter(k => k != null && k !== false));
+  return el;
+}
+
+let tab = 'day', day = isoDate(), today = day, range = 90, drawId = 0;
+
+async function render() {
+  const id = ++drawId;
+  document.querySelectorAll('#tabs button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
+  let content;
+  try { content = await { day: dayView, weight: weightView, settings: settingsView }[tab](); }
+  catch (e) { console.error(e); content = [h('h1', {}, 'Speicher nicht erreichbar'), h('p', {}, 'Schließe die App und öffne sie neu. Im privaten Modus von Safari funktioniert sie nicht zuverlässig.')]; }
+  if (id === drawId) view.replaceChildren(...content.filter(Boolean));
+}
+
+let toastTimer;
+function toast(text, action) {
+  clearTimeout(toastTimer);
+  toastEl.replaceChildren(h('span', {}, text), ...(action ? [h('button', { onclick: () => { hide(); action.run(); } }, action.label)] : []));
+  toastEl.classList.add('on');
+  const hide = () => toastEl.classList.remove('on');
+  toastTimer = setTimeout(hide, action ? 6000 : 3000);
+}
+async function guard(fn) {
+  try { return await fn(); } catch (e) { console.error(e); toast('Das konnte nicht gespeichert werden.'); return false; }
+}
+
+// ---------- Tag ----------
+async function dayView() {
+  const [entries, goals, notice] = await Promise.all([db.entriesOn(day), db.getSetting('goals'), noticeCard()]);
+  entries.sort((a, b) => a.created - b.created);
+  const s = sum(entries), left = goals ? Math.round(goals.kcal) - Math.round(s.kcal) : null;
+  const label = day === today ? 'Heute' : day === addDays(today, -1) ? 'Gestern' : day === addDays(today, 1) ? 'Morgen' : null;
+  const go = n => () => { day = addDays(day, n); render(); };
+  return [
+    h('header', { class: 'dayhead' },
+      h('button', { class: 'round', 'aria-label': 'Vorheriger Tag', onclick: go(-1) }, '‹'),
+      h('div', {}, h('h1', {}, label ?? toDate(day).toLocaleDateString('de-DE', { weekday: 'long' })),
+        label ? h('p', {}, longDate(day)) : h('p', {}, shortDate(day))),
+      h('button', { class: 'round', 'aria-label': 'Nächster Tag', onclick: go(1) }, '›')),
+    label !== 'Heute' && h('button', { class: 'link center', onclick: () => { day = today; render(); } }, 'Zu heute springen'),
+    notice,
+    h('section', { class: 'summary' },
+      goals
+        ? [h('p', { class: 'hero' }, h('strong', {}, fmt(Math.abs(left))), left < 0 ? ' kcal über dem Ziel' : ' kcal übrig'),
+          bar(s.kcal, goals.kcal, 'Kalorien', left < 0),
+          h('p', { class: 'muted' }, `${fmt(s.kcal)} von ${fmt(goals.kcal)} kcal gegessen`)]
+        : [h('p', { class: 'hero' }, h('strong', {}, fmt(s.kcal)), ' kcal gegessen'),
+          h('button', { class: 'primary', onclick: goalSheet }, 'Tagesziel festlegen')],
+      h('div', { class: 'macros' }, [['protein', 'Eiweiß'], ['carbs', 'Kohlenhydrate'], ['fat', 'Fett']].map(([k, n]) =>
+        h('div', {}, h('span', {}, n), h('b', {}, entries.length && entries.every(e => e.base[k] == null) ? '–' : `${fmt(s[k])} g`), goals?.[k] ? [bar(s[k], goals[k], n), h('small', {}, `Ziel ${fmt(goals[k])} g`)] : null)))),
+    ...MEALS.map(([key, name]) => {
+      const list = entries.filter(e => e.meal === key);
+      return h('section', { class: 'meal' },
+        h('div', { class: 'mealhead' }, h('h2', {}, name), list.length > 0 && h('span', {}, `${fmt(sum(list).kcal)} kcal`),
+          h('button', { class: 'round add', 'aria-label': `${name}: Eintrag hinzufügen`, onclick: () => entrySheet(key) }, '+')),
+        list.length > 0 && h('ul', {}, list.map(e => h('li', {}, h('button', { class: 'row', onclick: () => entrySheet(key, e) },
+          h('span', {}, e.name, e.grams != null && h('small', {}, `${fmt(e.grams, 1)} g`)), h('b', {}, `${fmt(totals(e).kcal)}`))))));
+    })];
+}
+function bar(v, max, name, over = false) {
+  const fill = h('i'); fill.style.width = `${Math.min(100, max > 0 ? v / max * 100 : 0)}%`;
+  return h('div', { class: `bar${over ? ' over' : ''}`, role: 'img', 'aria-label': `${name}: ${fmt(v)} von ${fmt(max)}` }, fill);
+}
+async function noticeCard() {
+  const iphone = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  if (iphone && !navigator.standalone && !matchMedia('(display-mode: standalone)').matches)
+    return h('aside', { class: 'notice' }, h('b', {}, 'Zuerst auf den Home-Bildschirm legen'),
+      h('p', {}, 'Tippe in Safari auf „Teilen“ und dann auf „Zum Home-Bildschirm“. Öffne die App danach nur noch über das Symbol, denn Einträge aus Safari erscheinen dort nicht.'));
+  const [last, all] = await Promise.all([db.getSetting('lastBackup'), db.allEntries()]);
+  const since = last ?? Math.min(...all.map(e => e.created));
+  if (all.length && Date.now() - since > 14 * 864e5)
+    return h('aside', { class: 'notice' }, h('b', {}, 'Zeit für eine Sicherung'),
+      h('p', {}, last ? `Die letzte ist vom ${shortDate(isoDate(new Date(last)))}.` : 'Du hast noch keine Sicherungsdatei erstellt.'),
+      h('button', { class: 'link', onclick: exportBackup }, 'Jetzt sichern'));
+  return null;
+}
+
+// ---------- Eingabeblätter ----------
+function field(label, name, value, unit, attrs = {}) {
+  return h('label', { class: 'field' }, h('span', {}, label),
+    h('span', { class: 'in' }, h('input', { name, value: value ?? '', inputmode: 'decimal', autocomplete: 'off', ...attrs }), unit && h('em', {}, unit)));
+}
+const de = n => n == null ? '' : String(Math.round(n * 100) / 100).replace('.', ',');
+function openSheet(title, body, onSave, saveLabel = 'Sichern') {
+  const err = h('p', { class: 'error', role: 'alert' });
+  let busy = false;
+  const form = h('form', { novalidate: true, onsubmit: async ev => {
+    ev.preventDefault();
+    if (busy) return;
+    busy = true; err.textContent = '';
+    try { const m = await onSave(form); if (typeof m === 'string') err.textContent = m; else { sheet.close(); render(); } }
+    catch (e) { console.error(e); err.textContent = 'Das konnte nicht gespeichert werden.'; }
+    busy = false;
+  } },
+    h('header', {}, h('button', { type: 'button', class: 'link', onclick: () => sheet.close() }, 'Abbrechen'), h('h2', {}, title), h('button', { class: 'link strong' }, saveLabel)),
+    h('div', { class: 'body' }, err, body));
+  sheet.replaceChildren(form);
+  if (!sheet.open) sheet.showModal();
+  return form;
+}
+// Liest ein Zahlenfeld; wirft einen lesbaren Hinweis bei falscher Eingabe.
+class Hint extends Error {}
+function read(form, name, label, { required = false, max = 5000, min = 0, thousands = false } = {}) {
+  const v = parseNum(form.elements[name].value, thousands);
+  if (v === null && !required) return null;
+  if (v === null || Number.isNaN(v) || v > max || v < min) {
+    form.elements[name].focus();
+    throw new Hint(v === null ? `Bitte ${label} eintragen.` : `${label}: Bitte eine Zahl von ${fmt(min)} bis ${fmt(max)} eintragen.`);
+  }
+  return v;
+}
+const hints = fn => async form => { try { return await fn(form); } catch (e) { if (e instanceof Hint) return e.message; throw e; } };
+
+async function entrySheet(meal, entry) {
+  const date = day, b = entry?.base ?? {};
+  let per100 = entry ? entry.grams != null : false;
+  let recent = [];
+  try {
+    const seen = new Set();
+    recent = (await db.allEntries()).sort((x, y) => y.created - x.created).filter(e => { const k = e.name.toLowerCase(); return !seen.has(k) && seen.add(k); });
+  } catch (e) { console.error(e); }
+  const amount = field('Menge', 'grams', de(entry?.grams), 'g'), total = h('p', { class: 'total', 'aria-live': 'polite' });
+  const modes = h('div', { class: 'seg', role: 'group', 'aria-label': 'Nährwerte beziehen sich auf' },
+    [[false, 'Ganze Portion'], [true, 'Pro 100 g']].map(([v, t]) => h('button', { type: 'button', 'data-v': String(v), onclick: () => { per100 = v; sync(); } }, t)));
+  const recents = h('div', { class: 'recents' });
+  const body = [
+    h('label', { class: 'field wide' }, h('span', {}, 'Lebensmittel'), h('input', { name: 'name', value: entry?.name ?? '', autocomplete: 'off', maxlength: 120, placeholder: 'z. B. Haferflocken' })),
+    recents, h('p', { class: 'label' }, 'Nährwerte gelten für'), modes, amount,
+    field('Kalorien', 'kcal', de(b.kcal), 'kcal'), field('Eiweiß', 'protein', de(b.protein), 'g', { placeholder: 'optional' }),
+    field('Kohlenhydrate', 'carbs', de(b.carbs), 'g', { placeholder: 'optional' }), field('Fett', 'fat', de(b.fat), 'g', { placeholder: 'optional' }), total,
+    entry && h('button', { type: 'button', class: 'danger', onclick: () => guard(async () => {
+      await db.deleteEntry(entry.id); sheet.close(); render();
+      toast(`„${entry.name}“ gelöscht`, { label: 'Rückgängig', run: () => guard(async () => { await db.putEntry(entry); render(); }) });
+    }) }, 'Eintrag löschen')].filter(Boolean);
+  const form = openSheet(entry ? 'Eintrag ändern' : MEALS.find(m => m[0] === meal)[1], body, hints(async f => {
+    const name = f.elements.name.value.trim();
+    if (!name) { f.elements.name.focus(); return 'Bitte das Lebensmittel eintragen.'; }
+    const grams = per100 ? read(f, 'grams', 'Menge', { required: true, min: 0.1 }) : null;
+    const base = { kcal: read(f, 'kcal', 'Kalorien', { required: true, thousands: true }), protein: read(f, 'protein', 'Eiweiß', { max: 1000 }), carbs: read(f, 'carbs', 'Kohlenhydrate', { max: 1000 }), fat: read(f, 'fat', 'Fett', { max: 1000 }) };
+    await db.putEntry({ id: entry?.id ?? newId(), date: entry?.date ?? date, meal, name, grams, base, created: entry?.created ?? Date.now() });
+    navigator.storage?.persist?.().catch(() => {});
+  }));
+  function sync() {
+    modes.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x.dataset.v === String(per100)));
+    amount.hidden = !per100;
+    const g = parseNum(form.elements.grams.value), k = parseNum(form.elements.kcal.value, true);
+    total.textContent = per100 && g > 0 && k >= 0 && k !== null ? `Ergibt ${fmt(k * g / 100)} kcal` : '';
+    const q = form.elements.name.value.trim().toLowerCase();
+    recents.replaceChildren(...(entry ? [] : recent.filter(e => e.name.toLowerCase().includes(q) && e.name.toLowerCase() !== q).slice(0, 6)
+      .map(e => h('button', { type: 'button', onclick: () => {
+        form.elements.name.value = e.name; per100 = e.grams != null; form.elements.grams.value = de(e.grams);
+        for (const n of ['kcal', 'protein', 'carbs', 'fat']) form.elements[n].value = de(e.base[n]);
+        sync();
+      } }, e.name))));
+  }
+  form.addEventListener('input', sync); sync();
+}
+
+async function goalSheet() {
+  const g = await db.getSetting('goals') ?? {};
+  openSheet('Tagesziel', [field('Kalorien', 'kcal', de(g.kcal), 'kcal'),
+    ...[['protein', 'Eiweiß'], ['carbs', 'Kohlenhydrate'], ['fat', 'Fett']].map(([k, n]) => field(n, k, de(g[k]), 'g', { placeholder: 'optional' }))],
+  hints(async f => {
+    await db.setSetting('goals', { kcal: read(f, 'kcal', 'Kalorien', { required: true, min: 1, max: 20000, thousands: true }), protein: read(f, 'protein', 'Eiweiß', { max: 1000 }), carbs: read(f, 'carbs', 'Kohlenhydrate', { max: 1000 }), fat: read(f, 'fat', 'Fett', { max: 1000 }) });
+  }));
+}
+
+// ---------- Gewicht ----------
+async function weightView() {
+  const all = (await db.allWeights()).sort((a, b) => a.date < b.date ? -1 : 1), last = all.at(-1);
+  const shown = range ? all.filter(w => w.date >= addDays(today, -range)) : all;
+  const diff = shown.length > 1 ? shown.at(-1).kg - shown[0].kg : null;
+  return [h('header', { class: 'pagehead' }, h('h1', {}, 'Gewicht')),
+    h('section', { class: 'summary' },
+      last ? [h('p', { class: 'hero' }, h('strong', {}, kg(last.kg)), ' kg'), h('p', { class: 'muted' }, `Gewogen am ${shortDate(last.date)}`)]
+        : h('p', { class: 'muted' }, 'Trage dein erstes Gewicht ein. Ab zwei Einträgen siehst du hier den Verlauf.'),
+      h('button', { class: 'primary', onclick: () => weightSheet(last) }, 'Gewicht eintragen')),
+    all.length > 1 && h('section', { class: 'summary' },
+      h('div', { class: 'seg', role: 'group', 'aria-label': 'Zeitraum' }, [[30, '30 Tage'], [90, '90 Tage'], [365, '1 Jahr'], [0, 'Alle']].map(([v, t]) =>
+        h('button', { 'aria-pressed': String(range === v), onclick: () => { range = v; render(); } }, t))),
+      shown.length > 1 ? chart(shown, diff) : h('p', { class: 'muted' }, 'In diesem Zeitraum gibt es weniger als zwei Einträge.')),
+    all.length > 0 && h('section', { class: 'meal' }, h('div', { class: 'mealhead' }, h('h2', {}, 'Alle Einträge')),
+      h('ul', {}, all.toReversed().map(w => h('li', {}, h('button', { class: 'row', onclick: () => weightSheet(w, true) }, h('span', {}, shortDate(w.date)), h('b', {}, `${kg(w.kg)} kg`))))))];
+}
+function chart(ws, diff) {
+  const W = 340, H = 190, L = 34, R = 12, T = 10, B = 24;
+  const xs = ws.map(w => +toDate(w.date)), ys = ws.map(w => w.kg), ticks = niceTicks(Math.min(...ys), Math.max(...ys));
+  const lo = ticks[0], hi = ticks.at(-1);
+  const X = t => L + (t - xs[0]) / (xs.at(-1) - xs[0]) * (W - L - R), Y = v => T + (hi - v) / (hi - lo) * (H - T - B);
+  const idle = `${diff > 0 ? '+' : diff < 0 ? '−' : '±'}${kg(Math.abs(diff))} kg seit ${shortDate(ws[0].date)}`;
+  const out = h('p', { class: 'muted readout' }, idle);
+  const cross = h('line', { class: 'cross', y1: T, y2: H - B, visibility: 'hidden' }), dot = h('circle', { class: 'dot', r: 4.5, cx: X(xs.at(-1)), cy: Y(ys.at(-1)) });
+  const svg = h('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `Gewichtsverlauf, ${idle}. Alle Werte stehen in der Liste darunter.` },
+    ticks.map(t => h('g', {}, h('line', { class: 'grid', x1: L, x2: W - R, y1: Y(t), y2: Y(t) }), h('text', { x: L - 6, y: Y(t) + 4, 'text-anchor': 'end' }, fmt(t, 1)))),
+    h('text', { x: L, y: H - 5 }, shortDate(ws[0].date)), h('text', { x: W - R, y: H - 5, 'text-anchor': 'end' }, shortDate(ws.at(-1).date)),
+    cross, h('path', { class: 'series', d: ws.map((w, i) => `${i ? 'L' : 'M'}${X(xs[i]).toFixed(1)} ${Y(w.kg).toFixed(1)}`).join('') }), dot);
+  const move = e => {
+    const r = svg.getBoundingClientRect(), px = (e.clientX - r.left) / r.width * W;
+    const i = xs.reduce((b, x, j) => Math.abs(X(x) - px) < Math.abs(X(xs[b]) - px) ? j : b, 0);
+    for (const [k, v] of [['x1', X(xs[i])], ['x2', X(xs[i])], ['visibility', 'visible']]) cross.setAttribute(k, v);
+    dot.setAttribute('cx', X(xs[i])); dot.setAttribute('cy', Y(ys[i]));
+    out.textContent = `${kg(ys[i])} kg am ${shortDate(ws[i].date)}`;
+  };
+  const reset = () => { cross.setAttribute('visibility', 'hidden'); dot.setAttribute('cx', X(xs.at(-1))); dot.setAttribute('cy', Y(ys.at(-1))); out.textContent = idle; };
+  svg.addEventListener('pointermove', move); svg.addEventListener('pointerdown', move);
+  svg.addEventListener('pointerleave', reset); svg.addEventListener('pointercancel', reset);
+  return h('div', { class: 'chart' }, out, svg);
+}
+function weightSheet(w, edit = false) {
+  openSheet(edit ? 'Gewicht ändern' : 'Gewicht eintragen', [
+    field('Gewicht', 'kg', edit ? de(w.kg) : '', 'kg', { placeholder: w ? de(w.kg) : '' }),
+    field('Datum', 'date', edit ? w.date : today, null, { type: 'date', max: today, inputmode: null }),
+    edit && h('button', { type: 'button', class: 'danger', onclick: () => guard(async () => {
+      await db.deleteWeight(w.date); sheet.close(); render();
+      toast('Gewicht gelöscht', { label: 'Rückgängig', run: () => guard(async () => { await db.putWeight(w); render(); }) });
+    }) }, 'Eintrag löschen')].filter(Boolean),
+  hints(async f => {
+    const v = read(f, 'kg', 'Gewicht', { required: true, min: 20, max: 500 }), date = f.elements.date.value;
+    if (!date || date > today) return 'Bitte ein Datum wählen, das nicht in der Zukunft liegt.';
+    await db.putWeight({ date, kg: v });
+    if (edit && date !== w.date) await db.deleteWeight(w.date);
+    navigator.storage?.persist?.().catch(() => {});
+  }));
+}
+
+// ---------- Einstellungen und Sicherung ----------
+async function settingsView() {
+  const [goals, last, persisted] = await Promise.all([db.getSetting('goals'), db.getSetting('lastBackup'), navigator.storage?.persisted?.() ?? false]);
+  const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: e => { const f = e.target.files[0]; e.target.value = ''; if (f) importBackup(f); } });
+  return [h('header', { class: 'pagehead' }, h('h1', {}, 'Einstellungen')),
+    h('section', { class: 'summary' }, h('h2', {}, 'Tagesziel'), h('p', {}, goals ? `${fmt(goals.kcal)} kcal pro Tag` : 'Noch nicht festgelegt'),
+      h('button', { class: 'secondary', onclick: goalSheet }, goals ? 'Ziel ändern' : 'Ziel festlegen')),
+    h('section', { class: 'summary' }, h('h2', {}, 'Sicherung'),
+      h('p', {}, 'Die Datei enthält alle Einträge und dein Gewicht. Lege sie dort ab, wo nur du Zugriff hast.'),
+      h('p', { class: 'muted' }, last ? `Letzte Sicherung: ${shortDate(isoDate(new Date(last)))}` : 'Noch keine Sicherung erstellt'),
+      h('button', { class: 'primary', onclick: exportBackup }, 'Sicherungsdatei erstellen'),
+      h('button', { class: 'secondary', onclick: () => file.click() }, 'Sicherung einspielen'), file),
+    h('section', { class: 'summary' }, h('h2', {}, 'Deine Daten'),
+      h('p', {}, 'Deine Einträge liegen nur auf diesem Gerät. Die App hat kein Konto, keine Werbung und keine Auswertung.'),
+      h('p', { class: 'muted' }, persisted ? 'Der Speicher ist vor automatischem Aufräumen geschützt.' : 'Das Gerät kann den Speicher bei Platzmangel aufräumen. Sichere deshalb regelmäßig.'))];
+}
+async function exportBackup() {
+  try {
+    const [entries, weights, goals] = await Promise.all([db.allEntries(), db.allWeights(), db.getSetting('goals')]);
+    const file = new File([JSON.stringify({ app: 'kalorien', version: 1, created: new Date().toISOString(), goals: goals ?? null, entries, weights })], `kalorien-sicherung-${isoDate()}.json`, { type: 'application/json' });
+    if (navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file] });
+    else {
+      const url = URL.createObjectURL(file);
+      h('a', { href: url, download: file.name }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    }
+    await db.setSetting('lastBackup', Date.now());
+    toast('Sicherungsdatei erstellt'); render();
+  } catch (e) { if (e.name !== 'AbortError') { console.error(e); toast('Die Sicherung hat nicht geklappt.'); } }
+}
+async function importBackup(file) {
+  let data;
+  try { data = checkBackup(JSON.parse(await file.text())); }
+  catch (e) { return toast(e instanceof SyntaxError ? 'Die Datei ist nicht lesbar.' : e.message); }
+  const [e, w] = await Promise.all([db.allEntries(), db.allWeights()]);
+  const n = (x, one, many) => `${fmt(x)} ${x === 1 ? one : many}`;
+  openSheet('Sicherung', [h('p', {}, `Die Datei enthält ${n(data.entries.length, 'Mahlzeit', 'Mahlzeiten')} und ${n(data.weights.length, 'Gewichtswert', 'Gewichtswerte')}.`),
+    h('p', {}, `Sie ersetzt alles, was jetzt in der App steht: ${n(e.length, 'Mahlzeit', 'Mahlzeiten')} und ${n(w.length, 'Gewichtswert', 'Gewichtswerte')}.`)],
+  async () => { await db.replaceAll(data); toast('Sicherung eingespielt'); }, 'Ersetzen');
+}
+
+// ---------- Start ----------
+$('#tabs').addEventListener('click', e => { const t = e.target.closest('button')?.dataset.tab; if (t) { tab = t; scrollTo(0, 0); render(); } });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || isoDate() === today) return;
+  if (day === today) day = isoDate();
+  today = isoDate(); if (!sheet.open) render();
+});
+sheet.addEventListener('close', () => render());
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
+render();

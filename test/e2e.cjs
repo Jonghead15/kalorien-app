@@ -1,0 +1,35 @@
+const { chromium, devices } = require(process.env.PW), fs = require('fs'), a = require('assert');
+(async () => {
+  const b = await chromium.launch(), { defaultBrowserType, ...ip } = devices['iPhone 13'];
+  const ctx = await b.newContext({ ...ip, userAgent: undefined, locale: 'de-DE', timezoneId: 'Europe/Berlin', acceptDownloads: true });
+  const p = await ctx.newPage(), errs = [], ext = [];
+  p.on('pageerror', e => errs.push(e.message)); p.on('console', m => m.type() === 'error' && errs.push(m.text()));
+  ctx.on('request', r => { if (!r.url().startsWith('http://localhost:8123') && !r.url().startsWith('blob:')) ext.push(r.url()); });
+  const shot = n => p.screenshot({ path: `/tmp/s-${n}.png` });
+  const fill = async o => { for (const [k, v] of Object.entries(o)) await p.fill(`dialog [name=${k}]`, v); };
+  const save = () => p.click('dialog header .strong'), closed = () => p.waitForSelector('dialog', { state: 'hidden' });
+  await p.goto('http://localhost:8123/'); await p.waitForFunction(() => navigator.serviceWorker.controller);
+  await p.click('text=Tagesziel festlegen'); await fill({ kcal: '2.100', protein: '120' }); await save(); await closed();
+  await p.click('[aria-label^="Frühstück"]'); await fill({ name: 'Haferflocken' }); await save();
+  a.match(await p.textContent('dialog .error'), /Kalorien/);
+  await p.click('text=Pro 100 g'); await fill({ grams: '60', kcal: '370', protein: '13,5' });
+  a.match(await p.textContent('.total'), /222/); await shot('sheet'); await save(); await closed();
+  await p.click('[aria-label^="Mittag"]'); await fill({ name: '<b>Lachs</b> mit Reis', kcal: '650', protein: '38' }); await save(); await closed();
+  await p.waitForSelector('text=1.228'); await shot('day');
+  await p.click('text=Haferflocken'); await p.click('text=Eintrag löschen'); await p.click('text=Rückgängig'); await p.waitForSelector('text=1.228');
+  await p.click('[aria-label^="Snacks"]'); await p.click('.recents >> text=Haferflocken'); a.equal(await p.inputValue('[name=kcal]'), '370'); await p.click('text=Abbrechen');
+  await p.click('nav >> text=Gewicht');
+  const day = n => { const d = new Date(Date.now() - n * 864e5); return d.toISOString().slice(0, 10); };
+  for (const [n, k] of [[28, '84,6'], [21, '84,1'], [12, '83,2'], [5, '83,4'], [0, '82,7']]) { await p.click('text=Gewicht eintragen'); await fill({ date: day(n), kg: k }); await save(); await closed(); await p.waitForSelector(`.row >> text=${k} kg`); }
+  a.equal(await p.textContent('.seg [aria-pressed=true]'), '90 Tage'); await shot('weight');
+  await p.click('nav >> text=Einstellungen'); await shot('settings');
+  const [dl] = await Promise.all([p.waitForEvent('download'), p.click('text=Sicherungsdatei erstellen')]); await dl.saveAs('/tmp/backup.json');
+  const bk = JSON.parse(fs.readFileSync('/tmp/backup.json')); a.equal(bk.entries.length, 2); a.equal(bk.weights.length, 5);
+  fs.writeFileSync('/tmp/bad.json', '{"app":"x"}'); await p.setInputFiles('input[type=file]', '/tmp/bad.json'); await p.waitForSelector('text=keine Sicherungsdatei');
+  await p.click('nav >> text=Tag'); await p.click('text=Haferflocken'); await p.click('text=Eintrag löschen'); await p.waitForSelector('text=1.450');
+  await p.click('nav >> text=Einstellungen'); await p.setInputFiles('input[type=file]', '/tmp/backup.json'); await p.click('dialog >> text=Ersetzen'); await closed();
+  await ctx.setOffline(true); await p.reload(); await p.waitForSelector('text=1.228'); console.log('offline ok');
+  a.equal(await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  await p.emulateMedia({ colorScheme: 'dark' }); await shot('dark');
+  console.log('errors', errs, 'extern', ext); a.equal(errs.length + ext.length, 0); await b.close();
+})().catch(e => { console.error(e); process.exit(1); });
