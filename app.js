@@ -1,6 +1,6 @@
 import * as db from './db.js';
 import { startScan, validCode, lookup } from './scan.js';
-import { MEALS, isoDate, toDate, addDays, parseNum, totals, sum, history, checkBackup, niceTicks, energy, ageOn, validDate, ACTIVITY, SPORTS, sportKcal, movement, parseSteps } from './core.js';
+import { MEALS, isoDate, toDate, addDays, parseNum, totals, sum, history, checkBackup, niceTicks, energy, ageOn, validDate, ACTIVITY, SPORTS, sportKcal, movement } from './core.js';
 
 const $ = s => document.querySelector(s);
 const view = $('#view'), sheet = $('#sheet'), toastEl = $('#toast');
@@ -168,30 +168,14 @@ function moveCard(steps, workouts, move, kgThen, sportIn) {
       h('button', { class: 'link', onclick: () => guard(async () => { await db.setSetting('profile', { ...await db.getSetting('profile'), sport: false }); render(); toast('Training zählt jetzt einzeln'); }) }, 'Training einzeln zählen')));
 }
 function stepSheet(steps) {
-  const date = day, msg = h('p', { class: 'status', role: 'status' });
-  const paste = async () => {
-    let n = null;
-    try { n = parseSteps(await navigator.clipboard.readText()); } catch (e) { console.warn(e); msg.textContent = 'Das Einfügen wurde nicht erlaubt. Du kannst die Zahl auch eintippen.'; return; }
-    if (n == null) { msg.textContent = 'In der Zwischenablage steht keine Schrittzahl. Führe zuerst den Kurzbefehl aus.'; return; }
-    form.elements.steps.value = n; msg.textContent = `${fmt(n)} Schritte eingefügt. Tippe auf „Sichern“.`;
-  };
-  const step = (...t) => h('li', {}, ...t), b = t => h('b', {}, t);
-  const form = openSheet('Schritte', [
-    date === today && h('div', { class: 'two' }, h('a', { class: 'primary button', href: `shortcuts://run-shortcut?name=${encodeURIComponent('Kalorien Schritte')}` }, '1. Holen'), h('button', { type: 'button', class: 'secondary', onclick: paste }, '2. Einfügen')),
-    date === today && h('p', { class: 'muted' }, 'Tippe auf „Holen“, kehre dann oben links zu dieser App zurück und tippe auf „Einfügen“.'), msg,
-    field('Schritte', 'steps', steps, null, { inputmode: 'numeric' }),
-    date === today && h('details', {}, h('summary', {}, 'Kurzbefehl einmalig einrichten'),
-      h('p', {}, 'Web-Apps dürfen Apple Health nicht selbst lesen. Ein Kurzbefehl auf deinem iPhone holt die Zahl.'),
-      h('ol', {}, step('Öffne die App ', b('Kurzbefehle'), ' und tippe auf „+“.'),
-        step('Füge ', b('Health-Messungen suchen'), ' hinzu. Typ: ', b('Schritte'), ', Startdatum: ', b('ist heute'), ', Gruppieren nach: ', b('Tag'), '.'),
-        step('Füge ', b('Statistik berechnen'), ' hinzu und wähle ', b('Summe'), '.'),
-        step('Füge ', b('In Zwischenablage kopieren'), ' hinzu.'),
-        step('Nenne den Kurzbefehl genau ', b('Kalorien Schritte'), ' und führe ihn einmal aus. Erlaube dabei den Zugriff auf Health.')),
-      h('p', {}, '„Gruppieren nach: Tag“ ist wichtig, sonst können iPhone und Apple Watch doppelt zählen.'))].filter(Boolean),
+  const date = day;
+  const form = openSheet('Schritte', [field('Schritte', 'steps', steps, null, { inputmode: 'numeric' }),
+    h('p', { class: 'muted' }, `Schau in der Fitness- oder Health-App nach und trage die Zahl für ${date === today ? 'heute' : shortDate(date)} ein. Du kannst sie jederzeit überschreiben.`)],
   hints(async f => {
     const n = read(f, 'steps', 'Schritte', { max: 150000, thousands: true });
     if (n == null) await db.deleteSteps(date); else await db.putSteps({ date, steps: Math.round(n) });
   }));
+  form.elements.steps.focus(); form.elements.steps.select();
 }
 function workoutSheet(kgThen, w) {
   const date = day; let own = w ? w.kcal !== sportKcal(w.type, w.minutes, kgThen) : false;

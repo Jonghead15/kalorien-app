@@ -36,7 +36,6 @@ test('Bewegung', () => {
   a.equal(c.movement(11000, [], 80, p, false).total, 160); a.equal(c.movement(4000, [], 80, p, false).total, 0);
   const m = c.movement(11000, [run], 80, p, false); a.equal(m.extra, 1200); a.equal(m.total, 292); // Laufschritte zählen nicht doppelt
   a.equal(c.movement(11000, [run], 80, p, true).total, 32); a.equal(c.movement(null, [], undefined, null, false).total, 0);
-  for (const [x, y] of [['8421', 8421], ['8.421', 8421], ['8421,0', 8421], ['8421.0', 8421], ['12.345,67', 12345], ['8421.33333', 8421], [' 0 ', 0], ['Hallo', null], ['', null], ['999999', null]]) a.equal(c.parseSteps(x), y, x);
   const f = { app: 'kalorien', version: 1, entries: [], weights: [] };
   a.deepEqual(c.checkBackup(f).workouts, []); a.throws(() => c.checkBackup({ ...f, steps: 'x' })); a.throws(() => c.checkBackup({ ...f, workouts: [{}] }));
 });

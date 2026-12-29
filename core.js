@@ -104,13 +104,6 @@ export function movement(steps, workouts, kg, profile, sportIncluded) {
   const sport = sportIncluded ? 0 : workouts.reduce((n, w) => n + w.kcal, 0);
   return { included, inSport, extra, stepKcal, sport, total: stepKcal + sport };
 }
-// Zahl aus der Zwischenablage, z. B. "8421", "8.421", "8421,0"; sonst null.
-export function parseSteps(text) {
-  const s = String(text).trim().replace(/\s/g, '');
-  if (!/^\d[\d.,]*$/.test(s)) return null;
-  const n = Number(s.replace(/[.,]\d{1,2}$|[.,]\d{4,}$/, '').replace(/[.,]/g, ''));
-  return n <= 150000 ? n : null;
-}
 const checkProfile = p => validDate(p.birth) && num(p.height, 250) && p.height >= 100 && ['m', 'w'].includes(p.sex) &&
   ACTIVITY.some(a => a[0] === p.pal) && typeof p.sport === 'boolean' && ['keep', 'lose'].includes(p.aim);
 
