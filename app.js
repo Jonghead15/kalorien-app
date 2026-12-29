@@ -1,4 +1,5 @@
 import * as db from './db.js';
+import { startScan, validCode, lookup } from './scan.js';
 import { MEALS, isoDate, toDate, addDays, parseNum, totals, sum, checkBackup, niceTicks, energy, ageOn, validDate, ACTIVITY } from './core.js';
 
 const $ = s => document.querySelector(s);
@@ -144,16 +145,19 @@ const hints = fn => async form => { try { return await fn(form); } catch (e) { i
 async function entrySheet(meal, entry) {
   const date = day, b = entry?.base ?? {};
   let per100 = entry ? entry.grams != null : false;
-  let recent = [];
+  let recent = [], code = entry?.code ?? null, known = [];
   try {
     const seen = new Set();
-    recent = (await db.allEntries()).sort((x, y) => y.created - x.created).filter(e => { const k = e.name.toLowerCase(); return !seen.has(k) && seen.add(k); });
+    known = (await db.allEntries()).sort((x, y) => y.created - x.created);
+    recent = known.filter(e => { const k = e.name.toLowerCase(); return !seen.has(k) && seen.add(k); });
   } catch (e) { console.error(e); }
   const amount = field('Menge', 'grams', de(entry?.grams), 'g'), total = h('p', { class: 'total', 'aria-live': 'polite' });
   const modes = h('div', { class: 'seg', role: 'group', 'aria-label': 'Nährwerte beziehen sich auf' },
     [[false, 'Ganze Portion'], [true, 'Pro 100 g']].map(([v, t]) => h('button', { type: 'button', 'data-v': String(v), onclick: () => { per100 = v; sync(); } }, t)));
   const recents = h('div', { class: 'recents' });
+  const status = h('p', { class: 'status', role: 'status' });
   const body = [
+    !entry && h('button', { type: 'button', class: 'primary', onclick: () => scanView(form, useCode) }, 'Barcode scannen'), status,
     h('label', { class: 'field wide' }, h('span', {}, 'Lebensmittel'), h('input', { name: 'name', value: entry?.name ?? '', autocomplete: 'off', maxlength: 120, placeholder: 'z. B. Haferflocken' })),
     recents, h('p', { class: 'label' }, 'Nährwerte gelten für'), modes, amount,
     field('Kalorien', 'kcal', de(b.kcal), 'kcal'), field('Eiweiß', 'protein', de(b.protein), 'g', { placeholder: 'optional' }),
@@ -167,7 +171,7 @@ async function entrySheet(meal, entry) {
     if (!name) { f.elements.name.focus(); return 'Bitte das Lebensmittel eintragen.'; }
     const grams = per100 ? read(f, 'grams', 'Menge', { required: true, min: 0.1 }) : null;
     const base = { kcal: read(f, 'kcal', 'Kalorien', { required: true, thousands: true }), protein: read(f, 'protein', 'Eiweiß', { max: 1000 }), carbs: read(f, 'carbs', 'Kohlenhydrate', { max: 1000 }), fat: read(f, 'fat', 'Fett', { max: 1000 }) };
-    await db.putEntry({ id: entry?.id ?? newId(), date: entry?.date ?? date, meal, name, grams, base, created: entry?.created ?? Date.now() });
+    await db.putEntry({ id: entry?.id ?? newId(), date: entry?.date ?? date, meal, name, grams, base, code, created: entry?.created ?? Date.now() });
     navigator.storage?.persist?.().catch(() => {});
   }));
   function sync() {
@@ -178,12 +182,54 @@ async function entrySheet(meal, entry) {
     const q = form.elements.name.value.trim().toLowerCase();
     recents.replaceChildren(...(entry ? [] : recent.filter(e => e.name.toLowerCase().includes(q) && e.name.toLowerCase() !== q).slice(0, 6)
       .map(e => h('button', { type: 'button', onclick: () => {
-        form.elements.name.value = e.name; per100 = e.grams != null; form.elements.grams.value = de(e.grams);
-        for (const n of ['kcal', 'protein', 'carbs', 'fat']) form.elements[n].value = de(e.base[n]);
-        sync();
+        fill(e, e.grams != null); status.textContent = '';
       } }, e.name))));
   }
   form.addEventListener('input', sync); sync();
+  function fill(e, by100) {
+    form.elements.name.value = e.name; per100 = by100; form.elements.grams.value = de(e.grams); code = e.code ?? null;
+    for (const n of ['kcal', 'protein', 'carbs', 'fat']) form.elements[n].value = de(e.base[n]);
+    sync();
+  }
+  async function useCode(c) {
+    // Schon einmal eingetragen: eigene Werte nehmen, ohne Anfrage ins Internet.
+    const own = known.find(e => e.code === c);
+    if (own) { fill(own, own.grams != null); status.textContent = 'Aus deinen Einträgen übernommen.'; return; }
+    status.textContent = 'Produkt wird gesucht …';
+    let p;
+    try { p = await lookup(c); } catch (e) {
+      console.warn(e);
+      if (form.isConnected) status.textContent = 'Open Food Facts ist gerade nicht erreichbar. Du kannst die Werte von der Packung eintragen.';
+      return;
+    }
+    if (!form.isConnected) return;
+    fill(p ?? { name: '', grams: null, base: {}, code: c }, true);
+    status.textContent = !p ? `Der Barcode ${c} ist nicht in der Datenbank. Trage die Werte von der Packung ein, dann kennt die App ihn beim nächsten Mal.`
+      : p.base.kcal == null ? 'Gefunden, aber ohne Kalorien. Bitte von der Packung ergänzen.'
+        : 'Gefunden bei Open Food Facts. Vergleiche die Werte kurz mit der Packung.';
+    form.elements[!p || !p.name ? 'name' : 'grams'].focus();
+  }
+}
+
+function scanView(form, onCode) {
+  const video = h('video', { playsinline: true, muted: true, autoplay: true }), msg = h('p', { role: 'status' }, 'Halte den Barcode ins Bild.');
+  video.muted = true;
+  const input = h('input', { inputmode: 'numeric', autocomplete: 'off', maxlength: 14, 'aria-label': 'Barcode-Nummer', placeholder: 'Nummer eintippen' });
+  const done = c => { close(); onCode(c); };
+  const typed = () => { const c = input.value.replace(/\s/g, ''); if (validCode(c)) done(c); else msg.textContent = 'Diese Nummer stimmt nicht. Bitte alle Ziffern unter dem Barcode prüfen.'; };
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); typed(); } });
+  const box = h('div', { class: 'scan' }, h('div', { class: 'cam' }, video, h('i')), msg,
+    h('div', { class: 'typed' }, input, h('button', { type: 'button', class: 'secondary', onclick: typed }, 'Suchen')),
+    h('button', { type: 'button', class: 'secondary', onclick: () => close() }, 'Scanner schließen'));
+  form.hidden = true; sheet.append(box);
+  const stop = startScan(video, done, e => {
+    console.warn(e);
+    box.querySelector('.cam').hidden = true;
+    msg.textContent = e.name === 'NotAllowedError' ? 'Die App darf die Kamera nicht nutzen. Schließe den Scanner und versuche es noch einmal, dann fragt das iPhone erneut. Oder tippe die Nummer ein.' : 'Die Kamera lässt sich nicht starten. Du kannst die Nummer eintippen.';
+  });
+  const away = () => { if (document.hidden) close(); };
+  document.addEventListener('visibilitychange', away); sheet.addEventListener('close', close);
+  function close() { stop(); document.removeEventListener('visibilitychange', away); sheet.removeEventListener('close', close); box.remove(); form.hidden = false; }
 }
 
 async function goalSheet() {
@@ -313,7 +359,9 @@ async function settingsView() {
       h('button', { class: 'secondary', onclick: () => file.click() }, 'Sicherung einspielen'), file),
     h('section', { class: 'summary' }, h('h2', {}, 'Deine Daten'),
       h('p', {}, 'Deine Einträge liegen nur auf diesem Gerät. Die App hat kein Konto, keine Werbung und keine Auswertung.'),
-      h('p', { class: 'muted' }, persisted ? 'Der Speicher ist vor automatischem Aufräumen geschützt.' : 'Das Gerät kann den Speicher bei Platzmangel aufräumen. Sichere deshalb regelmäßig.'))];
+      h('p', {}, 'Nur bei einem neuen Barcode fragt sie Open Food Facts. Dorthin gehen die Barcode-Nummer und technisch bedingt deine IP-Adresse. Das Kamerabild bleibt auf dem Gerät.'),
+      h('p', { class: 'muted' }, persisted ? 'Der Speicher ist vor automatischem Aufräumen geschützt.' : 'Das Gerät kann den Speicher bei Platzmangel aufräumen. Sichere deshalb regelmäßig.'),
+      h('p', { class: 'muted' }, 'Produktdaten: ', h('a', { href: 'https://world.openfoodfacts.org', target: '_blank', rel: 'noopener noreferrer' }, 'Open Food Facts'), ', Lizenz ODbL. Barcode-Leser: zxing-wasm (MIT) mit ZXing-C++ (Apache 2.0).'))];
 }
 async function exportBackup() {
   try {

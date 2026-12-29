@@ -1,5 +1,5 @@
 import test from 'node:test'; import a from 'node:assert/strict';
-import * as c from '../core.js';
+import * as c from '../core.js'; import * as s from '../scan.js';
 test('Zahlen', () => { a.equal(c.parseNum('82,5'), 82.5); a.equal(c.parseNum('82.5'), 82.5); a.equal(c.parseNum('1.200', true), 1200); a.equal(c.parseNum('1.200,5'), 1200.5); a.equal(c.parseNum(''), null); for (const x of ['abc', '-5', '1,2,3']) a.ok(Number.isNaN(c.parseNum(x)), x); });
 test('Datum über Zeitumstellung und Schaltjahr', () => { a.equal(c.addDays('2026-03-28', 2), '2026-03-30'); a.equal(c.addDays('2026-10-24', 2), '2026-10-26'); a.equal(c.addDays('2028-02-28', 1), '2028-02-29'); a.equal(c.validDate('2026-02-30'), false); });
 test('Summen', () => { const s = c.sum([{ grams: 60, base: { kcal: 370, protein: 13, carbs: null, fat: 7 } }, { grams: null, base: { kcal: 100, protein: null, carbs: 5, fat: null } }]); a.equal(s.kcal, 322); a.equal(s.carbs, 5); });
@@ -18,4 +18,11 @@ test('Kalorienbedarf', () => {
   const f = { app: 'kalorien', version: 1, entries: [], weights: [] };
   a.equal(c.checkBackup(f).profile, null); a.deepEqual(c.checkBackup({ ...f, profile: p }).profile, p);
   a.throws(() => c.checkBackup({ ...f, profile: { ...p, pal: 9 } }));
+});
+test('Barcode-Prüfziffer', () => { for (const x of ['3017620422003', '96385074', '036000291452']) a.ok(s.validCode(x), x); for (const x of ['3017620422004', '123', '', 'abc']) a.ok(!s.validCode(x), x); });
+test('Produktdaten', () => {
+  const p = s.toProduct('1', { product_name: 'Creme', brands: 'Marke, X', serving_quantity: '15', nutriments: { 'energy-kcal_100g': 539, proteins_100g: '6.3', carbohydrates_100g: 57.5, fat_100g: 300 } });
+  a.deepEqual(p, { code: '1', name: 'Creme (Marke)', grams: 15, base: { kcal: 539, protein: 6.3, carbs: 57.5, fat: null } });
+  a.equal(s.toProduct('1', { nutriments: { energy_100g: 418.4 } }).base.kcal, 100);
+  a.deepEqual(s.toProduct('1', {}).base, { kcal: null, protein: null, carbs: null, fat: null });
 });

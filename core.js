@@ -36,8 +36,8 @@ export function checkBackup(d) {
   const entries = d.entries.map(e => {
     if (!e || typeof e.id !== 'string' || !validDate(e.date) || !MEALS.some(m => m[0] === e.meal) || typeof e.name !== 'string' ||
       !e.base || !num(e.base.kcal, 20000) || !['protein', 'carbs', 'fat'].every(k => opt(e.base[k], 5000)) ||
-      !opt(e.grams, 20000) || !num(e.created, 1e14)) bad();
-    return { id: e.id, date: e.date, meal: e.meal, name: e.name, grams: e.grams ?? null, created: e.created,
+      !opt(e.grams, 20000) || !(e.code == null || /^\d{8,14}$/.test(e.code)) || !num(e.created, 1e14)) bad();
+    return { id: e.id, date: e.date, meal: e.meal, name: e.name, grams: e.grams ?? null, code: e.code ?? null, created: e.created,
       base: Object.fromEntries(NUTRIENTS.map(k => [k, e.base[k] ?? null])) };
   });
   const weights = d.weights.map(w => { if (!w || !validDate(w.date) || !num(w.kg, 500) || w.kg < 20) bad(); return { date: w.date, kg: w.kg }; });

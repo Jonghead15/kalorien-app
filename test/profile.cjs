@@ -11,7 +11,7 @@ const srv = http.createServer((q, r) => { let f = q.url.split('?')[0]; if (f ===
   await p.goto('http://localhost:8124/'); await p.waitForFunction(() => navigator.serviceWorker.controller);
   await p.click('text=Tagesziel festlegen'); await p.fill('[name=kcal]', '2100'); await p.fill('[name=protein]', '120'); await save();
   await p.click('[aria-label^="Mittag"]'); await p.fill('[name=name]', 'Suppe'); await p.fill('[name=kcal]', '400'); await save(); await p.waitForSelector('text=1.700');
-  root = process.env.NEW; await p.reload(); for (let i = 0; await p.evaluate(async () => (await caches.keys()).join()) !== 'kalorien-v2'; i++) { a.ok(i < 40, 'Update kam nicht an'); await p.waitForTimeout(200); } await p.reload();
+  root = process.env.NEW; await p.reload(); for (let i = 0; await p.evaluate(async () => (await caches.keys()).join()) !== process.env.CACHE; i++) { a.ok(i < 40, 'Update kam nicht an'); await p.waitForTimeout(200); } await p.reload();
   await p.waitForSelector('text=1.700'); console.log('update behält daten');
   await p.click('nav >> text=Gewicht'); await p.click('text=Angaben eintragen');
   await p.fill('[name=kg]', '80'); await p.fill('[name=height]', '180'); await p.click('dialog header .strong');
