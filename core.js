@@ -26,6 +26,17 @@ export function sum(entries) {
   return r;
 }
 
+// Je Lebensmittel (oder je Schlüssel) der neueste Eintrag und wie oft er vorkam.
+export function history(entries, key = e => e.name.trim().toLowerCase()) {
+  const m = new Map();
+  for (const e of entries) {
+    const k = key(e), x = m.get(k);
+    if (k == null) continue;
+    if (!x) m.set(k, { e, count: 1 }); else { x.count++; if (e.created > x.e.created) x.e = e; }
+  }
+  return [...m.values()].sort((a, b) => b.e.created - a.e.created);
+}
+
 const num = (v, max) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= max;
 const opt = (v, max) => v == null || num(v, max);
 

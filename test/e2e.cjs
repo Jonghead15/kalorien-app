@@ -10,14 +10,18 @@ const { chromium, devices } = require(process.env.PW), fs = require('fs'), a = r
   const save = () => p.click('dialog header .strong'), closed = () => p.waitForSelector('dialog', { state: 'hidden' });
   await p.goto('http://localhost:8123/'); await p.waitForFunction(() => navigator.serviceWorker.controller);
   await p.click('text=Ziel selbst festlegen'); await fill({ kcal: '2.100', protein: '120' }); await save(); await closed();
-  await p.click('[aria-label^="Frühstück"]'); await fill({ name: 'Haferflocken' }); await save();
+  await p.click('[aria-label^="Frühstück"]'); await p.click('text=Neu eingeben'); await fill({ name: 'Haferflocken' }); await save();
   a.match(await p.textContent('dialog .error'), /Kalorien/);
   await p.click('text=Pro 100 g'); await fill({ grams: '60', kcal: '370', protein: '13,5' });
   a.match(await p.textContent('.total'), /222/); await shot('sheet'); await save(); await closed();
-  await p.click('[aria-label^="Mittag"]'); await fill({ name: '<b>Lachs</b> mit Reis', kcal: '650', protein: '38' }); await save(); await closed();
+  await p.click('[aria-label^="Mittag"]'); await p.click('text=Neu eingeben'); await fill({ name: '<b>Lachs</b> mit Reis', kcal: '650', protein: '38' }); await save(); await closed();
   await p.waitForSelector('text=1.228'); await shot('day');
   await p.click('text=Haferflocken'); await p.click('text=Eintrag löschen'); await p.click('text=Rückgängig'); await p.waitForSelector('text=1.228');
-  await p.click('[aria-label^="Snacks"]'); await p.click('.recents >> text=Haferflocken'); a.equal(await p.inputValue('[name=kcal]'), '370'); await p.click('text=Abbrechen');
+  await p.click('[aria-label^="Snacks"]'); await p.waitForSelector('text=Historie'); await shot('history');
+  await p.click('[aria-label="Haferflocken direkt eintragen"]'); await p.click('[aria-label="Haferflocken wieder entfernen"]'); await p.click('[aria-label="Haferflocken direkt eintragen"]'); await p.waitForSelector('.add.done');
+  await p.click('text=Fertig'); await p.waitForSelector('text=1.006'); a.equal(await p.locator('.meal .row >> text=Haferflocken').count(), 2);
+  await p.locator('.meal .row >> text=Haferflocken').last().click(); await p.click('text=Eintrag löschen'); await p.waitForSelector('text=1.228');
+  await p.click('[aria-label^="Snacks"]'); await p.click('[aria-label="Haferflocken, Menge anpassen"]'); a.equal(await p.inputValue('[name=kcal]'), '370'); a.equal(await p.inputValue('[name=grams]'), '60'); await p.click('text=Zurück'); await p.click('text=Fertig');
   await p.click('nav >> text=Gewicht');
   const day = n => { const d = new Date(Date.now() - n * 864e5); return d.toISOString().slice(0, 10); };
   for (const [n, k] of [[28, '84,6'], [21, '84,1'], [12, '83,2'], [5, '83,4'], [0, '82,7']]) { await p.click('text=Gewicht eintragen'); await fill({ date: day(n), kg: k }); await save(); await closed(); await p.waitForSelector(`.row >> text=${k} kg`); }

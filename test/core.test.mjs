@@ -26,3 +26,7 @@ test('Produktdaten', () => {
   a.equal(s.toProduct('1', { nutriments: { energy_100g: 418.4 } }).base.kcal, 100);
   a.deepEqual(s.toProduct('1', {}).base, { kcal: null, protein: null, carbs: null, fat: null });
 });
+test('Historie', () => {
+  const e = (id, name, created, code) => ({ id, name, created, code }), x = [e('1', 'Skyr', 1), e('2', 'Brot', 5, '96385074'), e('3', 'skyr ', 9)];
+  a.deepEqual(c.history(x).map(i => [i.e.id, i.count]), [['3', 2], ['2', 1]]); a.deepEqual(c.history(x, i => i.code).map(i => i.e.id), ['2']);
+});

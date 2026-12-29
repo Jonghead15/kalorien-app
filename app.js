@@ -1,6 +1,6 @@
 import * as db from './db.js';
 import { startScan, validCode, lookup } from './scan.js';
-import { MEALS, isoDate, toDate, addDays, parseNum, totals, sum, checkBackup, niceTicks, energy, ageOn, validDate, ACTIVITY } from './core.js';
+import { MEALS, isoDate, toDate, addDays, parseNum, totals, sum, history, checkBackup, niceTicks, energy, ageOn, validDate, ACTIVITY } from './core.js';
 
 const $ = s => document.querySelector(s);
 const view = $('#view'), sheet = $('#sheet'), toastEl = $('#toast');
@@ -71,9 +71,7 @@ async function dayView() {
     notice,
     h('section', { class: 'summary' },
       goals
-        ? [h('p', { class: 'hero' }, h('strong', {}, fmt(Math.abs(left))), left < 0 ? ' kcal über dem Ziel' : ' kcal übrig'),
-          bar(s.kcal, goals.kcal, 'Kalorien', left < 0),
-          h('p', { class: 'muted' }, `${fmt(s.kcal)} von ${fmt(goals.kcal)} kcal gegessen`)]
+        ? ring(s.kcal, goals.kcal, left)
         : [h('p', { class: 'hero' }, h('strong', {}, fmt(s.kcal)), ' kcal gegessen'),
           h('button', { class: 'primary', onclick: profileSheet }, 'Bedarf berechnen'),
           h('button', { class: 'secondary', onclick: goalSheet }, 'Ziel selbst festlegen')],
@@ -83,10 +81,21 @@ async function dayView() {
       const list = entries.filter(e => e.meal === key);
       return h('section', { class: 'meal' },
         h('div', { class: 'mealhead' }, h('h2', {}, name), list.length > 0 && h('span', {}, `${fmt(sum(list).kcal)} kcal`),
-          h('button', { class: 'round add', 'aria-label': `${name}: Eintrag hinzufügen`, onclick: () => entrySheet(key) }, '+')),
+          h('button', { class: 'round add', 'aria-label': `${name}: Eintrag hinzufügen`, onclick: () => pickSheet(key) }, '+')),
         list.length > 0 && h('ul', {}, list.map(e => h('li', {}, h('button', { class: 'row', onclick: () => entrySheet(key, e) },
           h('span', {}, e.name, e.grams != null && h('small', {}, `${fmt(e.grams, 1)} g`)), h('b', {}, `${fmt(totals(e).kcal)}`))))));
     })];
+}
+function ring(eaten, goal, left) {
+  const R = 84, C = 2 * Math.PI * R, share = Math.min(1, eaten / goal), over = left < 0;
+  const arc = h('circle', { class: `arc${over ? ' over' : ''}`, cx: 100, cy: 100, r: R, transform: 'rotate(-90 100 100)', 'stroke-dasharray': `${(share * C).toFixed(1)} ${C.toFixed(1)}` });
+  return h('div', { class: 'ringrow' },
+    h('div', { class: 'ring' },
+      h('svg', { viewBox: '0 0 200 200', role: 'img', 'aria-label': `${fmt(eaten)} von ${fmt(goal)} Kilokalorien gegessen, ${fmt(eaten / goal * 100)} Prozent` },
+        h('circle', { class: 'track', cx: 100, cy: 100, r: R }), share > 0 && arc),
+      h('p', {}, h('strong', {}, fmt(Math.abs(left))), h('span', {}, over ? 'kcal zu viel' : 'kcal übrig'))),
+    h('dl', {}, h('div', {}, h('dt', {}, 'Gegessen'), h('dd', {}, `${fmt(eaten)} kcal`)), h('div', {}, h('dt', {}, 'Tagesziel'), h('dd', {}, `${fmt(goal)} kcal`)),
+      h('div', {}, h('dt', {}, 'Anteil'), h('dd', {}, `${fmt(eaten / goal * 100)} %`))));
 }
 function bar(v, max, name, over = false) {
   const fill = h('i'); fill.style.width = `${Math.min(100, max > 0 ? v / max * 100 : 0)}%`;
@@ -112,7 +121,7 @@ function field(label, name, value, unit, attrs = {}) {
     h('span', { class: 'in' }, h('input', { name, value: value ?? '', inputmode: 'decimal', autocomplete: 'off', ...attrs }), unit && h('em', {}, unit)));
 }
 const de = n => n == null ? '' : String(Math.round(n * 100) / 100).replace('.', ',');
-function openSheet(title, body, onSave, saveLabel = 'Sichern') {
+function openSheet(title, body, onSave, saveLabel = 'Sichern', back) {
   const err = h('p', { class: 'error', role: 'alert' });
   let busy = false;
   const form = h('form', { novalidate: true, onsubmit: async ev => {
@@ -123,7 +132,7 @@ function openSheet(title, body, onSave, saveLabel = 'Sichern') {
     catch (e) { console.error(e); err.textContent = 'Das konnte nicht gespeichert werden.'; }
     busy = false;
   } },
-    h('header', {}, h('button', { type: 'button', class: 'link', onclick: () => sheet.close() }, 'Abbrechen'), h('h2', {}, title), h('button', { class: 'link strong' }, saveLabel)),
+    h('header', {}, h('button', { type: 'button', class: 'link', onclick: back ?? (() => sheet.close()) }, back ? 'Zurück' : 'Abbrechen'), h('h2', {}, title), h('button', { class: 'link strong' }, saveLabel)),
     h('div', { class: 'body' }, err, body));
   sheet.replaceChildren(form);
   if (!sheet.open) sheet.showModal();
@@ -142,24 +151,62 @@ function read(form, name, label, { required = false, max = 5000, min = 0, thousa
 }
 const hints = fn => async form => { try { return await fn(form); } catch (e) { if (e instanceof Hint) return e.message; throw e; } };
 
-async function entrySheet(meal, entry) {
+// Historie: entsteht aus den vorhandenen Einträgen, je Lebensmittel zählt der neueste Stand.
+let order = 'recent';
+async function pickSheet(meal) {
+  const date = day;
+  let items = [];
+  try { items = history(await db.allEntries()); } catch (e) { console.error(e); }
+  const added = new Map(), list = h('ul', { class: 'history' }), empty = h('p', { class: 'muted' });
+  const search = h('input', { type: 'search', autocomplete: 'off', placeholder: 'Historie durchsuchen', 'aria-label': 'Historie durchsuchen', oninput: draw });
+  const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Sortierung' }, [['recent', 'Zuletzt'], ['often', 'Häufig']].map(([v, t]) =>
+    h('button', { type: 'button', 'data-v': v, onclick: () => { order = v; draw(); } }, t)));
+  const box = h('div', {},
+    h('header', {}, h('span', { class: 'side' }), h('h2', {}, MEALS.find(m => m[0] === meal)[1]), h('button', { class: 'link strong side', onclick: () => sheet.close() }, 'Fertig')),
+    h('div', { class: 'body' },
+      h('div', { class: 'two' }, h('button', { class: 'primary', onclick: () => scanView(box, c => entrySheet(meal, null, { code: c })) }, 'Barcode scannen'),
+        h('button', { class: 'secondary', onclick: () => entrySheet(meal) }, 'Neu eingeben')),
+      items.length > 0 && [h('h2', { class: 'left' }, 'Historie'), items.length > 5 && search, seg], empty, list));
+  function draw() {
+    seg.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === order)));
+    const q = search.value.trim().toLowerCase();
+    const hits = items.filter(i => i.e.name.toLowerCase().includes(q)).sort((a, b) => (order === 'often' ? b.count - a.count : 0) || b.e.created - a.e.created).slice(0, 60);
+    empty.textContent = !items.length ? 'Was du einträgst, erscheint hier und lässt sich beim nächsten Mal antippen.' : hits.length ? '' : 'Dazu gibt es noch keinen Eintrag.';
+    list.replaceChildren(...hits.map(({ e }) => {
+      const id = added.get(e.id), text = `${e.grams != null ? `${fmt(e.grams, 1)} g · ` : ''}${fmt(totals(e).kcal)} kcal`;
+      return h('li', {}, h('button', { class: 'row', 'aria-label': `${e.name}, Menge anpassen`, onclick: () => entrySheet(meal, null, { from: e }) }, h('span', {}, e.name, h('small', {}, text))),
+        h('button', { class: `round add${id ? ' done' : ''}`, 'aria-pressed': String(!!id), 'aria-label': id ? `${e.name} wieder entfernen` : `${e.name} direkt eintragen`, onclick: ev => toggle(e, ev.currentTarget) }, id ? '✓' : '+'));
+    }));
+  }
+  async function toggle(e, button) {
+    button.disabled = true;
+    try {
+      const id = added.get(e.id);
+      if (id) { await db.deleteEntry(id); added.delete(e.id); }
+      else {
+        const copy = { ...e, base: { ...e.base }, id: newId(), date, meal, created: Date.now() };
+        await db.putEntry(copy); added.set(e.id, copy.id);
+      }
+      empty.textContent = ''; draw();
+    } catch (err) { console.error(err); button.disabled = false; empty.textContent = 'Das konnte nicht gespeichert werden.'; }
+  }
+  sheet.replaceChildren(box); draw();
+  if (!sheet.open) sheet.showModal();
+  sheet.scrollTop = 0;
+}
+
+async function entrySheet(meal, entry, { from, code: scanned } = {}) {
   const date = day, b = entry?.base ?? {};
   let per100 = entry ? entry.grams != null : false;
-  let recent = [], code = entry?.code ?? null, known = [];
-  try {
-    const seen = new Set();
-    known = (await db.allEntries()).sort((x, y) => y.created - x.created);
-    recent = known.filter(e => { const k = e.name.toLowerCase(); return !seen.has(k) && seen.add(k); });
-  } catch (e) { console.error(e); }
+  let code = entry?.code ?? null;
   const amount = field('Menge', 'grams', de(entry?.grams), 'g'), total = h('p', { class: 'total', 'aria-live': 'polite' });
   const modes = h('div', { class: 'seg', role: 'group', 'aria-label': 'Nährwerte beziehen sich auf' },
     [[false, 'Ganze Portion'], [true, 'Pro 100 g']].map(([v, t]) => h('button', { type: 'button', 'data-v': String(v), onclick: () => { per100 = v; sync(); } }, t)));
-  const recents = h('div', { class: 'recents' });
   const status = h('p', { class: 'status', role: 'status' });
   const body = [
-    !entry && h('button', { type: 'button', class: 'primary', onclick: () => scanView(form, useCode) }, 'Barcode scannen'), status,
+    status,
     h('label', { class: 'field wide' }, h('span', {}, 'Lebensmittel'), h('input', { name: 'name', value: entry?.name ?? '', autocomplete: 'off', maxlength: 120, placeholder: 'z. B. Haferflocken' })),
-    recents, h('p', { class: 'label' }, 'Nährwerte gelten für'), modes, amount,
+    h('p', { class: 'label' }, 'Nährwerte gelten für'), modes, amount,
     field('Kalorien', 'kcal', de(b.kcal), 'kcal'), field('Eiweiß', 'protein', de(b.protein), 'g', { placeholder: 'optional' }),
     field('Kohlenhydrate', 'carbs', de(b.carbs), 'g', { placeholder: 'optional' }), field('Fett', 'fat', de(b.fat), 'g', { placeholder: 'optional' }), total,
     entry && h('button', { type: 'button', class: 'danger', onclick: () => guard(async () => {
@@ -173,19 +220,16 @@ async function entrySheet(meal, entry) {
     const base = { kcal: read(f, 'kcal', 'Kalorien', { required: true, thousands: true }), protein: read(f, 'protein', 'Eiweiß', { max: 1000 }), carbs: read(f, 'carbs', 'Kohlenhydrate', { max: 1000 }), fat: read(f, 'fat', 'Fett', { max: 1000 }) };
     await db.putEntry({ id: entry?.id ?? newId(), date: entry?.date ?? date, meal, name, grams, base, code, created: entry?.created ?? Date.now() });
     navigator.storage?.persist?.().catch(() => {});
-  }));
+  }), 'Sichern', entry ? undefined : () => pickSheet(meal));
   function sync() {
     modes.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x.dataset.v === String(per100)));
     amount.hidden = !per100;
     const g = parseNum(form.elements.grams.value), k = parseNum(form.elements.kcal.value, true);
     total.textContent = per100 && g > 0 && k >= 0 && k !== null ? `Ergibt ${fmt(k * g / 100)} kcal` : '';
-    const q = form.elements.name.value.trim().toLowerCase();
-    recents.replaceChildren(...(entry ? [] : recent.filter(e => e.name.toLowerCase().includes(q) && e.name.toLowerCase() !== q).slice(0, 6)
-      .map(e => h('button', { type: 'button', onclick: () => {
-        fill(e, e.grams != null); status.textContent = '';
-      } }, e.name))));
   }
-  form.addEventListener('input', sync); sync();
+  form.addEventListener('input', sync); sync(); sheet.scrollTop = 0;
+  if (from) fill(from, from.grams != null);
+  if (scanned) useCode(scanned);
   function fill(e, by100) {
     form.elements.name.value = e.name; per100 = by100; form.elements.grams.value = de(e.grams); code = e.code ?? null;
     for (const n of ['kcal', 'protein', 'carbs', 'fat']) form.elements[n].value = de(e.base[n]);
@@ -193,7 +237,9 @@ async function entrySheet(meal, entry) {
   }
   async function useCode(c) {
     // Schon einmal eingetragen: eigene Werte nehmen, ohne Anfrage ins Internet.
-    const own = known.find(e => e.code === c);
+    let own;
+    try { own = history(await db.allEntries(), e => e.code)?.find(i => i.e.code === c)?.e; } catch (e) { console.error(e); }
+    if (!form.isConnected) return;
     if (own) { fill(own, own.grams != null); status.textContent = 'Aus deinen Einträgen übernommen.'; return; }
     status.textContent = 'Produkt wird gesucht …';
     let p;
