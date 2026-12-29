@@ -1,5 +1,6 @@
 import * as db from './db.js';
-import { startScan, validCode, lookup } from './scan.js';
+import { startScan, validCode, lookup, searchOnline } from './scan.js';
+import { loadFoods, search as findFoods, portionsFor } from './foods.js';
 import { MEALS, isoDate, toDate, addDays, parseNum, totals, sum, history, checkBackup, niceTicks, energy, ageOn, validDate, ACTIVITY, SPORTS, sportKcal, movement } from './core.js';
 
 const $ = s => document.querySelector(s);
@@ -205,12 +206,17 @@ function workoutSheet(kgThen, w) {
 
 // Historie: entsteht aus den vorhandenen Einträgen, je Lebensmittel zählt der neueste Stand.
 let order = 'recent';
-async function pickSheet(meal) {
+async function pickSheet(meal, query = '') {
   const date = day;
   let items = [];
   try { items = history(await db.allEntries()); } catch (e) { console.error(e); }
-  const added = new Map(), list = h('ul', { class: 'history' }), empty = h('p', { class: 'muted' });
-  const search = h('input', { type: 'search', autocomplete: 'off', placeholder: 'Historie durchsuchen', 'aria-label': 'Historie durchsuchen', oninput: draw });
+  let foods = [], timer;
+  const added = new Map(), list = h('ul', { class: 'history' }), empty = h('p', { class: 'muted', role: 'status' }), title = h('h2', { class: 'left' }, 'Historie');
+  const foodTitle = h('h2', { class: 'left' }, 'Vorschläge'), foodList = h('ul', { class: 'history foods' }), webList = h('ul', { class: 'history foods' }), webNote = h('p', { class: 'muted', role: 'status' });
+  const web = h('button', { class: 'secondary', onclick: online }, 'Markenprodukte online suchen');
+  const search = h('input', { type: 'search', enterkeyhint: 'search', autocomplete: 'off', autocorrect: 'off', maxlength: 80, placeholder: 'Lebensmittel suchen', 'aria-label': 'Lebensmittel suchen',
+    oninput: () => { webList.replaceChildren(); webNote.textContent = ''; web.disabled = false; clearTimeout(timer); timer = setTimeout(draw, 80); }, onkeydown: e => { if (e.key === 'Enter') { draw(); search.blur(); } } });
+  loadFoods().then(f => { foods = f; if (search.value) draw(); }).catch(e => { console.error(e); webNote.textContent = 'Die Lebensmittel-Liste konnte nicht geladen werden. Öffne die App bitte neu.'; });
   const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Sortierung' }, [['recent', 'Zuletzt'], ['often', 'Häufig']].map(([v, t]) =>
     h('button', { type: 'button', 'data-v': v, onclick: () => { order = v; draw(); } }, t)));
   const box = h('div', {},
@@ -218,12 +224,35 @@ async function pickSheet(meal) {
     h('div', { class: 'body' },
       h('div', { class: 'two' }, h('button', { class: 'primary', onclick: () => scanView(box, c => entrySheet(meal, null, { code: c })) }, 'Barcode scannen'),
         h('button', { class: 'secondary', onclick: () => entrySheet(meal) }, 'Neu eingeben')),
-      items.length > 0 && [h('h2', { class: 'left' }, 'Historie'), items.length > 5 && search, seg], empty, list));
+      title, seg, empty, list, foodTitle, foodList, web, webNote, webList));
+  box.querySelector('.two').before(search);
+  const foodRow = f => {
+    const p = f.grams ? ['Portion', f.grams] : portionsFor(f.name)[0];
+    return h('li', {}, h('button', { class: 'row', onclick: () => entrySheet(meal, null, { from: { ...f, code: f.code ?? null, grams: p?.[1] ?? 100 }, serving: f.code ? f.grams : null, back: search.value }) },
+      h('span', {}, f.name, h('small', {}, `${p ? `${p[0]} ${fmt(p[1])} g: ${fmt(f.base.kcal * p[1] / 100)} kcal · ` : ''}100 g: ${fmt(f.base.kcal)} kcal`)), h('b', { class: 'chev', 'aria-hidden': 'true' }, '›')));
+  };
+  async function online() {
+    const q = search.value.trim();
+    web.disabled = true; webNote.textContent = 'Open Food Facts wird durchsucht …';
+    try {
+      const found = await searchOnline(q);
+      if (search.value.trim() !== q) return;
+      webNote.textContent = found.length ? 'Markenprodukte von Open Food Facts' : 'Dazu wurde kein Markenprodukt gefunden.';
+      webList.replaceChildren(...found.map(foodRow));
+    } catch (e) {
+      console.warn(e);
+      if (search.value.trim() !== q) return;
+      webNote.textContent = 'Open Food Facts ist gerade nicht erreichbar. Versuche es gleich noch einmal.'; web.disabled = false;
+    }
+  }
   function draw() {
     seg.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === order)));
-    const q = search.value.trim().toLowerCase();
-    const hits = items.filter(i => i.e.name.toLowerCase().includes(q)).sort((a, b) => (order === 'often' ? b.count - a.count : 0) || b.e.created - a.e.created).slice(0, 60);
-    empty.textContent = !items.length ? 'Was du einträgst, erscheint hier und lässt sich beim nächsten Mal antippen.' : hits.length ? '' : 'Dazu gibt es noch keinen Eintrag.';
+    const q = search.value.trim().toLowerCase(), searching = q.length > 1, found = searching ? findFoods(foods, q, 25) : [];
+    const hits = items.filter(i => i.e.name.toLowerCase().includes(q)).sort((a, b) => (order === 'often' ? b.count - a.count : 0) || b.e.created - a.e.created).slice(0, searching ? 4 : 60);
+    seg.hidden = searching || !items.length; title.hidden = searching ? !hits.length : !items.length;
+    foodTitle.hidden = foodList.hidden = !found.length; web.hidden = webNote.hidden = webList.hidden = !searching;
+    foodList.replaceChildren(...found.map(foodRow));
+    empty.textContent = searching ? (hits.length || found.length || !foods.length ? '' : 'Dazu gibt es keinen Vorschlag. Suche online oder tippe auf „Neu eingeben“.') : items.length ? '' : 'Such nach einem Lebensmittel, scanne einen Barcode oder gib es selbst ein. Danach findest du es hier wieder.';
     list.replaceChildren(...hits.map(({ e }) => {
       const id = added.get(e.id), text = `${e.grams != null ? `${fmt(e.grams, 1)} g · ` : ''}${fmt(totals(e).kcal)} kcal`;
       return h('li', {}, h('button', { class: 'row', 'aria-label': `${e.name}, Menge anpassen`, onclick: () => entrySheet(meal, null, { from: e }) }, h('span', {}, e.name, h('small', {}, text))),
@@ -242,12 +271,13 @@ async function pickSheet(meal) {
       empty.textContent = ''; draw();
     } catch (err) { console.error(err); button.disabled = false; empty.textContent = 'Das konnte nicht gespeichert werden.'; }
   }
+  search.value = query;
   sheet.replaceChildren(box); draw();
   if (!sheet.open) sheet.showModal();
   sheet.scrollTop = 0;
 }
 
-async function entrySheet(meal, entry, { from, code: scanned } = {}) {
+async function entrySheet(meal, entry, { from, code: scanned, serving, back = '' } = {}) {
   const date = day, b = entry?.base ?? {};
   let per100 = entry ? entry.grams != null : false;
   let code = entry?.code ?? null;
@@ -255,12 +285,30 @@ async function entrySheet(meal, entry, { from, code: scanned } = {}) {
   const modes = h('div', { class: 'seg', role: 'group', 'aria-label': 'Nährwerte beziehen sich auf' },
     [[false, 'Ganze Portion'], [true, 'Pro 100 g']].map(([v, t]) => h('button', { type: 'button', 'data-v': String(v), onclick: () => { per100 = v; sync(); } }, t)));
   const status = h('p', { class: 'status', role: 'status' });
+  // Portion und Anzahl ergeben die Menge; wer Gramm eintippt, überschreibt sie.
+  let units = [];
+  const unit = h('select', { 'aria-label': 'Portion', onchange: () => { if (unit.value !== '') { count.value = '1'; applyUnit(); } } });
+  const count = h('input', { inputmode: 'decimal', autocomplete: 'off', 'aria-label': 'Anzahl', value: '1', oninput: ev => { ev.stopPropagation(); applyUnit(); } });
+  const bump = d => () => { if (unit.value === '') unit.value = '0'; count.value = de(Math.max(0.5, (parseNum(count.value) || 0) + d)); applyUnit(); };
+  const portion = h('div', { class: 'portion' }, h('label', { class: 'field wide' }, h('span', {}, 'Portion'), unit),
+    h('div', { class: 'stepper' }, h('button', { type: 'button', class: 'round add', 'aria-label': 'Weniger', onclick: bump(-0.5) }, '−'), count, h('button', { type: 'button', class: 'round add', 'aria-label': 'Mehr', onclick: bump(0.5) }, '+')));
+  function applyUnit() {
+    const n = parseNum(count.value);
+    if (unit.value === '' || !(n > 0)) return;
+    form.elements.grams.value = de(units[unit.value][1] * n); sync();
+  }
+  function setUnits() {
+    units = [...(serving ? [['Portion laut Packung', serving]] : []), ...portionsFor(form.elements.name.value), ['100 Gramm', 100]];
+    unit.replaceChildren(...units.map(([t, g], i) => h('option', { value: i }, g === 100 && t === '100 Gramm' ? t : `${t} (${fmt(g)} g)`)), h('option', { value: '' }, 'Gramm frei eingeben'));
+    const g = parseNum(form.elements.grams.value), i = g > 0 ? units.findIndex(u => g / u[1] <= 10 && Number.isInteger(g / u[1] * 2)) : -1;
+    unit.value = i < 0 ? '' : String(i); count.value = i < 0 ? '1' : de(g / units[i][1]);
+  }
   const body = [
     status,
     h('label', { class: 'field wide' }, h('span', {}, 'Lebensmittel'), h('input', { name: 'name', value: entry?.name ?? '', autocomplete: 'off', maxlength: 120, placeholder: 'z. B. Haferflocken' })),
-    h('p', { class: 'label' }, 'Nährwerte gelten für'), modes, amount,
+    h('p', { class: 'label' }, 'Nährwerte gelten für'), modes, portion, amount, total,
     field('Kalorien', 'kcal', de(b.kcal), 'kcal'), field('Eiweiß', 'protein', de(b.protein), 'g', { placeholder: 'optional' }),
-    field('Kohlenhydrate', 'carbs', de(b.carbs), 'g', { placeholder: 'optional' }), field('Fett', 'fat', de(b.fat), 'g', { placeholder: 'optional' }), total,
+    field('Kohlenhydrate', 'carbs', de(b.carbs), 'g', { placeholder: 'optional' }), field('Fett', 'fat', de(b.fat), 'g', { placeholder: 'optional' }),
     entry && h('button', { type: 'button', class: 'danger', onclick: () => guard(async () => {
       await db.deleteEntry(entry.id); sheet.close(); render();
       toast(`„${entry.name}“ gelöscht`, { label: 'Rückgängig', run: () => guard(async () => { await db.putEntry(entry); render(); }) });
@@ -272,20 +320,22 @@ async function entrySheet(meal, entry, { from, code: scanned } = {}) {
     const base = { kcal: read(f, 'kcal', 'Kalorien', { required: true, thousands: true }), protein: read(f, 'protein', 'Eiweiß', { max: 1000 }), carbs: read(f, 'carbs', 'Kohlenhydrate', { max: 1000 }), fat: read(f, 'fat', 'Fett', { max: 1000 }) };
     await db.putEntry({ id: entry?.id ?? newId(), date: entry?.date ?? date, meal, name, grams, base, code, created: entry?.created ?? Date.now() });
     navigator.storage?.persist?.().catch(() => {});
-  }), 'Sichern', entry ? undefined : () => pickSheet(meal));
+  }), 'Sichern', entry ? undefined : () => pickSheet(meal, back));
   function sync() {
     modes.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x.dataset.v === String(per100)));
-    amount.hidden = !per100;
+    amount.hidden = portion.hidden = !per100;
     const g = parseNum(form.elements.grams.value), k = parseNum(form.elements.kcal.value, true);
     total.textContent = per100 && g > 0 && k >= 0 && k !== null ? `Ergibt ${fmt(k * g / 100)} kcal` : '';
   }
-  form.addEventListener('input', sync); sync(); sheet.scrollTop = 0;
+  form.addEventListener('input', sync); sync(); setUnits(); sheet.scrollTop = 0;
+  form.elements.grams.addEventListener('input', () => { unit.value = ''; count.value = '1'; });
+  form.elements.name.addEventListener('change', setUnits);
   if (from) fill(from, from.grams != null);
   if (scanned) useCode(scanned);
   function fill(e, by100) {
     form.elements.name.value = e.name; per100 = by100; form.elements.grams.value = de(e.grams); code = e.code ?? null;
     for (const n of ['kcal', 'protein', 'carbs', 'fat']) form.elements[n].value = de(e.base[n]);
-    sync();
+    sync(); setUnits();
   }
   async function useCode(c) {
     // Schon einmal eingetragen: eigene Werte nehmen, ohne Anfrage ins Internet.
@@ -301,6 +351,7 @@ async function entrySheet(meal, entry, { from, code: scanned } = {}) {
       return;
     }
     if (!form.isConnected) return;
+    serving = p?.grams ?? null;
     fill(p ?? { name: '', grams: null, base: {}, code: c }, true);
     status.textContent = !p ? `Der Barcode ${c} ist nicht in der Datenbank. Trage die Werte von der Packung ein, dann kennt die App ihn beim nächsten Mal.`
       : p.base.kcal == null ? 'Gefunden, aber ohne Kalorien. Bitte von der Packung ergänzen.'
@@ -457,9 +508,9 @@ async function settingsView() {
       h('button', { class: 'secondary', onclick: () => file.click() }, 'Sicherung einspielen'), file),
     h('section', { class: 'summary' }, h('h2', {}, 'Deine Daten'),
       h('p', {}, 'Deine Einträge liegen nur auf diesem Gerät. Die App hat kein Konto, keine Werbung und keine Auswertung.'),
-      h('p', {}, 'Nur bei einem neuen Barcode fragt sie Open Food Facts. Dorthin gehen die Barcode-Nummer und technisch bedingt deine IP-Adresse. Das Kamerabild bleibt auf dem Gerät.'),
+      h('p', {}, 'Die Vorschläge beim Suchen kommen aus der App selbst. Nur bei einem neuen Barcode oder wenn du auf „Markenprodukte online suchen“ tippst, fragt sie Open Food Facts. Dorthin gehen die Barcode-Nummer oder dein Suchwort und technisch bedingt deine IP-Adresse. Das Kamerabild bleibt auf dem Gerät.'),
       h('p', { class: 'muted' }, persisted ? 'Der Speicher ist vor automatischem Aufräumen geschützt.' : 'Das Gerät kann den Speicher bei Platzmangel aufräumen. Sichere deshalb regelmäßig.'),
-      h('p', { class: 'muted' }, 'Produktdaten: ', h('a', { href: 'https://world.openfoodfacts.org', target: '_blank', rel: 'noopener noreferrer' }, 'Open Food Facts'), ', Lizenz ODbL. Barcode-Leser: zxing-wasm (MIT) mit ZXing-C++ (Apache 2.0).'))];
+      h('p', { class: 'muted' }, 'Lebensmittel: Max Rubner-Institut (2025), ', h('a', { href: 'https://blsdb.de', target: '_blank', rel: 'noopener noreferrer' }, 'Bundeslebensmittelschlüssel (BLS) 4.0'), ', DOI 10.25826/Data20251217-134202-0, Lizenz ', h('a', { href: 'https://creativecommons.org/licenses/by/4.0/deed.de', target: '_blank', rel: 'noopener noreferrer' }, 'CC BY 4.0'), '. Gekürzt, gerundet und teils umbenannt. Portionsgrößen sind Richtwerte. Markenprodukte: ', h('a', { href: 'https://world.openfoodfacts.org', target: '_blank', rel: 'noopener noreferrer' }, 'Open Food Facts'), ', Lizenz ODbL. Barcode-Leser: zxing-wasm (MIT) mit ZXing-C++ (Apache 2.0).'))];
 }
 async function exportBackup() {
   try {

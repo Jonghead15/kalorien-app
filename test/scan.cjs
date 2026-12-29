@@ -20,8 +20,8 @@ const { chromium, devices } = require(process.env.PW), a = require('assert'), { 
   mode = 'none';
   await p.evaluate(() => { navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('', 'NotAllowedError'); }; });
   await p.click('text=Zurück'); await scan(); await p.waitForSelector('text=darf die Kamera nicht'); a.equal(await p.evaluate(() => document.querySelector('.scan').getBoundingClientRect().right <= innerWidth), true); await p.screenshot({ path: '/tmp/c-denied.png' });
-  await p.fill('.scan input', '96385075'); await p.click('text=Suchen'); await p.waitForSelector('text=Diese Nummer stimmt nicht');
-  await p.fill('.scan input', '96385074'); await p.click('text=Suchen'); await p.waitForSelector('text=nicht in der Datenbank');
-  mode = 'down'; await p.click('text=Zurück'); await scan(); await p.fill('.scan input', '036000291452'); await p.click('text=Suchen'); await p.waitForSelector('text=nicht erreichbar');
+  await p.fill('.scan input', '96385075'); await p.click('.scan >> text=Suchen'); await p.waitForSelector('text=Diese Nummer stimmt nicht');
+  await p.fill('.scan input', '96385074'); await p.click('.scan >> text=Suchen'); await p.waitForSelector('text=nicht in der Datenbank');
+  mode = 'down'; await p.click('text=Zurück'); await scan(); await p.fill('.scan input', '036000291452'); await p.click('.scan >> text=Suchen'); await p.waitForSelector('text=nicht erreichbar');
   a.deepEqual(errs.filter(e => !/ERR_FAILED/.test(e)), []); console.log('scan ok'); await b.close();
 })().catch(e => { console.error(e); process.exit(1); });

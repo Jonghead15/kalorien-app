@@ -73,3 +73,13 @@ export async function lookup(code) {
   const d = await r.json();
   return d.status === 0 || !d.product ? null : toProduct(code, d.product);
 }
+// Markenprodukte nach Namen suchen. Nur auf Tippen, nie während der Eingabe (Vorgabe der API: höchstens 10 Suchen pro Minute).
+export async function searchOnline(query) {
+  const q = new URLSearchParams({ search_terms: query.slice(0, 80), search_simple: 1, action: 'process', json: 1, page_size: 24, lc: 'de', cc: 'de', fields: 'code,product_name,product_name_de,brands,serving_quantity,nutriments' });
+  const get = () => fetch(`https://world.openfoodfacts.org/cgi/search.pl?${q}`, { credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(15000) });
+  let r = await get();
+  if (r.status === 503) { await new Promise(ok => setTimeout(ok, 2000)); r = await get(); } // kurzzeitig überlastet: ein zweiter Versuch
+  if (!r.ok) throw new Error(`Open Food Facts: ${r.status}`);
+  const d = await r.json();
+  return (Array.isArray(d.products) ? d.products : []).filter(p => /^\d{8,14}$/.test(p.code)).map(p => toProduct(p.code, p)).filter(p => p.name && p.base.kcal != null);
+}

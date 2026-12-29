@@ -39,3 +39,12 @@ test('Bewegung', () => {
   const f = { app: 'kalorien', version: 1, entries: [], weights: [] };
   a.deepEqual(c.checkBackup(f).workouts, []); a.throws(() => c.checkBackup({ ...f, steps: 'x' })); a.throws(() => c.checkBackup({ ...f, workouts: [{}] }));
 });
+import * as f from '../foods.js'; import fs from 'node:fs';
+test('Lebensmittel-Suche', () => {
+  const list = f.prepare(JSON.parse(fs.readFileSync(new URL('../foods.json', import.meta.url)))); a.ok(list.length > 7000);
+  const top = q => f.search(list, q)[0]?.name ?? '';
+  for (const [q, x] of [['Milchkaffee', /^Milchkaffee/], ['milchkafee', /^Milchkaffee/], ['apfel', /^Apfel roh/], ['brotchen', /^Brötchen/], ['ei', /^Ei gekocht/], ['nutella', /Nutella/], ['BUTTER', /^Butter$/], ['haferflocken', /^Haferflocken/], ['pizza salami', /Salam/], ['bier', /^Bier/], ['käse', /^Käse/]]) a.match(top(q), x, q);
+  a.deepEqual(f.search(list, 'xyzq'), []); a.deepEqual(f.search(list, ' '), []);
+  a.equal(f.portionsFor('Milchkaffee (halb Kaffee, halb Milch 3,5 %)')[0][1], 150); a.equal(f.portionsFor('Pizza Margherita (mit Tomatensauce, Mozzarella)')[0][1], 350);
+  a.ok(!f.portionsFor('Schwein Schnitzel (Nuss) roh').some(p => p[0] === 'Glas'));
+});
