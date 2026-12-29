@@ -29,10 +29,16 @@ export const putWeight = w => tx('weights', 'readwrite', t => t.objectStore('wei
 export const deleteWeight = date => tx('weights', 'readwrite', t => t.objectStore('weights').delete(date));
 export const getSetting = k => tx('settings', 'readonly', t => t.objectStore('settings').get(k));
 export const setSetting = (k, v) => tx('settings', 'readwrite', t => t.objectStore('settings').put(v, k));
+// Profil, Ziel und (falls neu) Gewicht gemeinsam speichern.
+export const saveProfile = (profile, goals, weight) => tx(['settings', 'weights'], 'readwrite', t => {
+  t.objectStore('settings').put(profile, 'profile'); t.objectStore('settings').put(goals, 'goals');
+  if (weight) t.objectStore('weights').put(weight);
+});
 // Alles oder nichts: schlägt ein Schritt fehl, bleibt der alte Stand erhalten.
-export const replaceAll = ({ entries, weights, goals }) => tx(['entries', 'weights', 'settings'], 'readwrite', t => {
+export const replaceAll = ({ entries, weights, goals, profile }) => tx(['entries', 'weights', 'settings'], 'readwrite', t => {
   const e = t.objectStore('entries'), w = t.objectStore('weights'), s = t.objectStore('settings');
   e.clear(); w.clear();
   entries.forEach(x => e.put(x)); weights.forEach(x => w.put(x));
   if (goals) s.put(goals, 'goals'); else s.delete('goals');
+  if (profile) s.put(profile, 'profile'); else s.delete('profile');
 });

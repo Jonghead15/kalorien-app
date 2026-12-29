@@ -1,5 +1,5 @@
 import * as db from './db.js';
-import { MEALS, isoDate, toDate, addDays, parseNum, totals, sum, checkBackup, niceTicks } from './core.js';
+import { MEALS, isoDate, toDate, addDays, parseNum, totals, sum, checkBackup, niceTicks, energy, ageOn, validDate, ACTIVITY } from './core.js';
 
 const $ = s => document.querySelector(s);
 const view = $('#view'), sheet = $('#sheet'), toastEl = $('#toast');
@@ -45,9 +45,17 @@ async function guard(fn) {
   try { return await fn(); } catch (e) { console.error(e); toast('Das konnte nicht gespeichert werden.'); return false; }
 }
 
+// Das Tagesziel folgt dem Profil und dem neuesten Gewicht, solange es nicht von Hand gesetzt wurde.
+async function load() {
+  const [goals, profile, weights] = await Promise.all([db.getSetting('goals'), db.getSetting('profile'), db.allWeights()]);
+  weights.sort((a, b) => a.date < b.date ? -1 : 1);
+  const calc = energy(profile, weights.at(-1)?.kg, today);
+  return { profile, weights, calc, goals: goals?.auto && calc ? { ...goals, kcal: calc.goal } : goals };
+}
+
 // ---------- Tag ----------
 async function dayView() {
-  const [entries, goals, notice] = await Promise.all([db.entriesOn(day), db.getSetting('goals'), noticeCard()]);
+  const [entries, { goals }, notice] = await Promise.all([db.entriesOn(day), load(), noticeCard()]);
   entries.sort((a, b) => a.created - b.created);
   const s = sum(entries), left = goals ? Math.round(goals.kcal) - Math.round(s.kcal) : null;
   const label = day === today ? 'Heute' : day === addDays(today, -1) ? 'Gestern' : day === addDays(today, 1) ? 'Morgen' : null;
@@ -66,7 +74,8 @@ async function dayView() {
           bar(s.kcal, goals.kcal, 'Kalorien', left < 0),
           h('p', { class: 'muted' }, `${fmt(s.kcal)} von ${fmt(goals.kcal)} kcal gegessen`)]
         : [h('p', { class: 'hero' }, h('strong', {}, fmt(s.kcal)), ' kcal gegessen'),
-          h('button', { class: 'primary', onclick: goalSheet }, 'Tagesziel festlegen')],
+          h('button', { class: 'primary', onclick: profileSheet }, 'Bedarf berechnen'),
+          h('button', { class: 'secondary', onclick: goalSheet }, 'Ziel selbst festlegen')],
       h('div', { class: 'macros' }, [['protein', 'Eiweiß'], ['carbs', 'Kohlenhydrate'], ['fat', 'Fett']].map(([k, n]) =>
         h('div', {}, h('span', {}, n), h('b', {}, entries.length && entries.every(e => e.base[k] == null) ? '–' : `${fmt(s[k])} g`), goals?.[k] ? [bar(s[k], goals[k], n), h('small', {}, `Ziel ${fmt(goals[k])} g`)] : null)))),
     ...MEALS.map(([key, name]) => {
@@ -178,17 +187,18 @@ async function entrySheet(meal, entry) {
 }
 
 async function goalSheet() {
-  const g = await db.getSetting('goals') ?? {};
+  const g = (await load()).goals ?? {};
   openSheet('Tagesziel', [field('Kalorien', 'kcal', de(g.kcal), 'kcal'),
     ...[['protein', 'Eiweiß'], ['carbs', 'Kohlenhydrate'], ['fat', 'Fett']].map(([k, n]) => field(n, k, de(g[k]), 'g', { placeholder: 'optional' }))],
   hints(async f => {
-    await db.setSetting('goals', { kcal: read(f, 'kcal', 'Kalorien', { required: true, min: 1, max: 20000, thousands: true }), protein: read(f, 'protein', 'Eiweiß', { max: 1000 }), carbs: read(f, 'carbs', 'Kohlenhydrate', { max: 1000 }), fat: read(f, 'fat', 'Fett', { max: 1000 }) });
+    const kcal = read(f, 'kcal', 'Kalorien', { required: true, min: 1, max: 20000, thousands: true });
+    await db.setSetting('goals', { kcal, auto: g.auto === true && kcal === g.kcal, protein: read(f, 'protein', 'Eiweiß', { max: 1000 }), carbs: read(f, 'carbs', 'Kohlenhydrate', { max: 1000 }), fat: read(f, 'fat', 'Fett', { max: 1000 }) });
   }));
 }
 
 // ---------- Gewicht ----------
 async function weightView() {
-  const all = (await db.allWeights()).sort((a, b) => a.date < b.date ? -1 : 1), last = all.at(-1);
+  const { weights: all, profile, calc, goals } = await load(), last = all.at(-1);
   const shown = range ? all.filter(w => w.date >= addDays(today, -range)) : all;
   const diff = shown.length > 1 ? shown.at(-1).kg - shown[0].kg : null;
   return [h('header', { class: 'pagehead' }, h('h1', {}, 'Gewicht')),
@@ -196,12 +206,57 @@ async function weightView() {
       last ? [h('p', { class: 'hero' }, h('strong', {}, kg(last.kg)), ' kg'), h('p', { class: 'muted' }, `Gewogen am ${shortDate(last.date)}`)]
         : h('p', { class: 'muted' }, 'Trage dein erstes Gewicht ein. Ab zwei Einträgen siehst du hier den Verlauf.'),
       h('button', { class: 'primary', onclick: () => weightSheet(last) }, 'Gewicht eintragen')),
+    meCard(profile, calc, goals),
     all.length > 1 && h('section', { class: 'summary' },
       h('div', { class: 'seg', role: 'group', 'aria-label': 'Zeitraum' }, [[30, '30 Tage'], [90, '90 Tage'], [365, '1 Jahr'], [0, 'Alle']].map(([v, t]) =>
         h('button', { 'aria-pressed': String(range === v), onclick: () => { range = v; render(); } }, t))),
       shown.length > 1 ? chart(shown, diff) : h('p', { class: 'muted' }, 'In diesem Zeitraum gibt es weniger als zwei Einträge.')),
     all.length > 0 && h('section', { class: 'meal' }, h('div', { class: 'mealhead' }, h('h2', {}, 'Alle Einträge')),
       h('ul', {}, all.toReversed().map(w => h('li', {}, h('button', { class: 'row', onclick: () => weightSheet(w, true) }, h('span', {}, shortDate(w.date)), h('b', {}, `${kg(w.kg)} kg`))))))];
+}
+function meCard(p, calc, goals) {
+  if (!p) return h('section', { class: 'summary' }, h('h2', {}, 'Ich'),
+    h('p', {}, 'Trage Größe, Geschlecht und Alltag ein. Die App berechnet daraus deinen Kalorienbedarf für „Tag“.'),
+    h('button', { class: 'primary', onclick: profileSheet }, 'Angaben eintragen'));
+  const row = (k, v) => h('div', {}, h('dt', {}, k), h('dd', {}, v));
+  return h('section', { class: 'summary' }, h('h2', {}, 'Ich'),
+    h('dl', {}, row('Alter', `${ageOn(p.birth, today)} Jahre`), row('Größe', `${fmt(p.height, 1)} cm`), row('Geschlecht', p.sex === 'm' ? 'Männlich' : 'Weiblich'),
+      row('Alltag', `${ACTIVITY.find(a => a[0] === p.pal)[1]}${p.sport ? ', plus Sport' : ''}`),
+      calc && [row('Ruheumsatz', `${fmt(calc.rest)} kcal`), row('Bedarf pro Tag', `${fmt(calc.need)} kcal`), row(p.aim === 'lose' ? 'Ziel: abnehmen' : 'Ziel: Gewicht halten', `${fmt(calc.goal)} kcal`)]),
+    calc?.note === 'underweight' && h('p', {}, 'Dein Gewicht liegt unter dem Normalbereich (BMI unter 18,5). Die App rechnet deshalb ohne Abzug. Sprich vor dem Abnehmen mit deiner Ärztin oder deinem Arzt.'),
+    calc?.note === 'floor' && h('p', {}, 'Der Abzug ist verkleinert, damit das Ziel nicht unter deinem Ruheumsatz liegt.'),
+    calc && !goals?.auto && h('button', { class: 'secondary', onclick: () => guard(async () => { await db.setSetting('goals', { ...goals, kcal: calc.goal, auto: true }); render(); }) }, `${fmt(calc.goal)} kcal als Tagesziel nehmen`),
+    calc && h('p', { class: 'muted' }, goals?.auto ? 'Dein Tagesziel passt sich an, sobald du ein neues Gewicht einträgst. Die Werte sind Schätzungen und gelten nicht in Schwangerschaft, Stillzeit oder bei Krankheit.' : `Für „Tag“ gilt dein selbst gesetztes Ziel${goals ? ` von ${fmt(goals.kcal)} kcal` : ''}.`),
+    h('button', { class: 'secondary', onclick: profileSheet }, 'Angaben ändern'));
+}
+async function profileSheet() {
+  const { profile: p, weights, goals } = await load(), last = weights.at(-1);
+  const select = (label, name, value, options) => {
+    const s = h('select', { name }, options.map(([v, t]) => h('option', { value: v }, t)));
+    s.value = value ?? '';
+    return h('label', { class: 'field wide' }, h('span', {}, label), s);
+  };
+  const sport = h('input', { type: 'checkbox', name: 'sport' }); sport.checked = p?.sport ?? false;
+  openSheet('Ich', [
+    field('Aktuelles Gewicht', 'kg', de(last?.kg), 'kg'), field('Größe', 'height', de(p?.height), 'cm'),
+    field('Geburtsdatum', 'birth', p?.birth, null, { type: 'date', max: today, inputmode: null }),
+    select('Geschlecht (für die Formel)', 'sex', p?.sex, [['', 'Bitte wählen'], ['w', 'Weiblich'], ['m', 'Männlich']]),
+    select('Alltag und Beruf', 'pal', p?.pal, [['', 'Bitte wählen'], ...ACTIVITY]),
+    h('label', { class: 'field' }, h('span', {}, 'Sport an 4 bis 5 Tagen pro Woche, je 30 bis 60 Minuten'), sport),
+    select('Ziel', 'aim', p?.aim ?? 'keep', [['keep', 'Gewicht halten'], ['lose', 'Abnehmen (500 kcal weniger pro Tag)']])],
+  hints(async f => {
+    const kgNow = read(f, 'kg', 'Gewicht', { required: true, min: 20, max: 500 }), height = read(f, 'height', 'Größe in cm', { required: true, min: 100, max: 250 });
+    const birth = f.elements.birth.value, sex = f.elements.sex.value, pal = Number(f.elements.pal.value);
+    if (!validDate(birth) || birth > today || ageOn(birth, today) > 120) return 'Bitte dein Geburtsdatum eintragen.';
+    if (ageOn(birth, today) < 18) return 'Die Formel gilt nur für Erwachsene ab 18 Jahren.';
+    if (!sex) return 'Bitte das Geschlecht für die Formel wählen.';
+    if (!pal) return 'Bitte Alltag und Beruf wählen.';
+    const profile = { birth, height, sex, pal, sport: f.elements.sport.checked, aim: f.elements.aim.value };
+    const calc = energy(profile, kgNow, today);
+    await db.saveProfile(profile, { protein: null, carbs: null, fat: null, ...goals, kcal: calc.goal, auto: true }, kgNow !== last?.kg ? { date: today, kg: kgNow } : null);
+    navigator.storage?.persist?.().catch(() => {});
+    toast(`Tagesziel: ${fmt(calc.goal)} kcal`);
+  }));
 }
 function chart(ws, diff) {
   const W = 340, H = 190, L = 34, R = 12, T = 10, B = 24;
@@ -246,13 +301,13 @@ function weightSheet(w, edit = false) {
 
 // ---------- Einstellungen und Sicherung ----------
 async function settingsView() {
-  const [goals, last, persisted] = await Promise.all([db.getSetting('goals'), db.getSetting('lastBackup'), navigator.storage?.persisted?.() ?? false]);
+  const [{ goals }, last, persisted] = await Promise.all([load(), db.getSetting('lastBackup'), navigator.storage?.persisted?.() ?? false]);
   const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: e => { const f = e.target.files[0]; e.target.value = ''; if (f) importBackup(f); } });
   return [h('header', { class: 'pagehead' }, h('h1', {}, 'Einstellungen')),
-    h('section', { class: 'summary' }, h('h2', {}, 'Tagesziel'), h('p', {}, goals ? `${fmt(goals.kcal)} kcal pro Tag` : 'Noch nicht festgelegt'),
+    h('section', { class: 'summary' }, h('h2', {}, 'Tagesziel'), h('p', {}, goals ? `${fmt(goals.kcal)} kcal pro Tag${goals.auto ? ', berechnet aus „Ich“' : ''}` : 'Noch nicht festgelegt'),
       h('button', { class: 'secondary', onclick: goalSheet }, goals ? 'Ziel ändern' : 'Ziel festlegen')),
     h('section', { class: 'summary' }, h('h2', {}, 'Sicherung'),
-      h('p', {}, 'Die Datei enthält alle Einträge und dein Gewicht. Lege sie dort ab, wo nur du Zugriff hast.'),
+      h('p', {}, 'Die Datei enthält alle Einträge, dein Gewicht und deine Angaben unter „Ich“. Lege sie dort ab, wo nur du Zugriff hast.'),
       h('p', { class: 'muted' }, last ? `Letzte Sicherung: ${shortDate(isoDate(new Date(last)))}` : 'Noch keine Sicherung erstellt'),
       h('button', { class: 'primary', onclick: exportBackup }, 'Sicherungsdatei erstellen'),
       h('button', { class: 'secondary', onclick: () => file.click() }, 'Sicherung einspielen'), file),
@@ -262,8 +317,8 @@ async function settingsView() {
 }
 async function exportBackup() {
   try {
-    const [entries, weights, goals] = await Promise.all([db.allEntries(), db.allWeights(), db.getSetting('goals')]);
-    const file = new File([JSON.stringify({ app: 'kalorien', version: 1, created: new Date().toISOString(), goals: goals ?? null, entries, weights })], `kalorien-sicherung-${isoDate()}.json`, { type: 'application/json' });
+    const [entries, weights, goals, profile] = await Promise.all([db.allEntries(), db.allWeights(), db.getSetting('goals'), db.getSetting('profile')]);
+    const file = new File([JSON.stringify({ app: 'kalorien', version: 1, created: new Date().toISOString(), goals: goals ?? null, profile: profile ?? null, entries, weights })], `kalorien-sicherung-${isoDate()}.json`, { type: 'application/json' });
     if (navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file] });
     else {
       const url = URL.createObjectURL(file);
@@ -288,10 +343,17 @@ async function importBackup(file) {
 // ---------- Start ----------
 $('#tabs').addEventListener('click', e => { const t = e.target.closest('button')?.dataset.tab; if (t) { tab = t; scrollTo(0, 0); render(); } });
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden || isoDate() === today) return;
+  if (document.hidden) return;
+  navigator.serviceWorker?.getRegistration().then(r => r?.update()).catch(() => {});
+  if (isoDate() === today) return;
   if (day === today) day = isoDate();
   today = isoDate(); if (!sheet.open) render();
 });
 sheet.addEventListener('close', () => render());
+// Neue Version sofort zeigen, aber nie während einer Eingabe.
+if (navigator.serviceWorker?.controller) navigator.serviceWorker.addEventListener('controllerchange', () => {
+  const go = () => location.reload();
+  if (sheet.open) sheet.addEventListener('close', () => setTimeout(go, 500), { once: true }); else go();
+}, { once: true });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
 render();

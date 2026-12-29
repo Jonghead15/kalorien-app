@@ -1,5 +1,5 @@
 // Bei jeder Änderung an den App-Dateien VERSION erhöhen.
-const VERSION = 'kalorien-v1';
+const VERSION = 'kalorien-v2';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'core.js', 'db.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(
   caches.open(VERSION).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));

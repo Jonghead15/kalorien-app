@@ -5,3 +5,17 @@ test('Datum über Zeitumstellung und Schaltjahr', () => { a.equal(c.addDays('202
 test('Summen', () => { const s = c.sum([{ grams: 60, base: { kcal: 370, protein: 13, carbs: null, fat: 7 } }, { grams: null, base: { kcal: 100, protein: null, carbs: 5, fat: null } }]); a.equal(s.kcal, 322); a.equal(s.carbs, 5); });
 test('Sicherung prüfen', () => { a.throws(() => c.checkBackup({})); a.throws(() => c.checkBackup({ app: 'kalorien', version: 1, entries: [{ id: 'x' }], weights: [] })); });
 test('Achse', () => { const t = c.niceTicks(82.1, 84.6); a.ok(t[0] <= 82.1 && t.at(-1) >= 84.6); a.ok(c.niceTicks(80, 80).length >= 2); });
+test('Kalorienbedarf', () => {
+  const p = { birth: '1986-12-30', height: 180, sex: 'm', pal: 1.45, sport: false, aim: 'keep' }, d = '2026-12-29';
+  a.equal(c.ageOn(p.birth, d), 39);
+  a.deepEqual(c.energy(p, 80, d), { rest: 1740, need: 2520, goal: 2520, note: null }); // 800+1125-195+5=1735
+  a.equal(c.energy({ ...p, sport: true }, 80, d).need, 3040);
+  a.equal(c.energy({ ...p, sex: 'w' }, 80, d).rest, 1570);
+  a.equal(c.energy({ ...p, aim: 'lose' }, 80, d).goal, 2020);
+  a.equal(c.energy({ ...p, aim: 'lose', pal: 1.25 }, 80, d).note, 'floor');
+  a.equal(c.energy({ ...p, aim: 'lose' }, 55, d).note, 'underweight');
+  a.equal(c.energy({ ...p, birth: '2010-01-01' }, 80, d), null); a.equal(c.energy(p, undefined, d), null);
+  const f = { app: 'kalorien', version: 1, entries: [], weights: [] };
+  a.equal(c.checkBackup(f).profile, null); a.deepEqual(c.checkBackup({ ...f, profile: p }).profile, p);
+  a.throws(() => c.checkBackup({ ...f, profile: { ...p, pal: 9 } }));
+});

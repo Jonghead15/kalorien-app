@@ -34,6 +34,8 @@ dialog header{position:sticky;top:0;z-index:1;display:flex;align-items:center;ju
 .field.wide{display:grid;gap:0;padding:8px 14px}.field.wide span,.label{font-size:14px;color:var(--muted)}
 .in{display:flex;align-items:center;gap:8px;min-width:0}.in input{width:130px;text-align:right}.in em{font-style:normal;color:var(--muted);width:34px}
 .field input{border:0;background:none;min-height:44px;font-size:17px;padding:0;min-width:0}.field.wide input{width:100%}.field:focus-within{outline:2px solid var(--accent)}.field input:focus{outline:0}
+select{font:inherit;color:inherit;background:none;border:0;width:100%;min-height:44px;padding:0}select:focus{outline:0}option{color:#1c211b;background:#fff}input[type=checkbox]{width:26px;height:26px;min-height:0;flex:none;accent-color:var(--accent)}
+dl{margin:0}dl div{display:flex;justify-content:space-between;gap:16px;padding:7px 0;border-top:1px solid var(--line)}dt{color:var(--muted);flex:none}dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
 ::placeholder{color:var(--muted);opacity:.75}
 .recents{display:flex;flex-wrap:wrap;gap:8px}.recents:empty{display:none}.recents button{background:var(--soft);border-radius:22px;min-height:44px;padding:0 14px;font-size:15px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .error{color:var(--red)}.error:empty,.total:empty{display:none}.total{font-weight:600;text-align:right;padding:0 14px}

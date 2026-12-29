@@ -43,8 +43,35 @@ export function checkBackup(d) {
   const weights = d.weights.map(w => { if (!w || !validDate(w.date) || !num(w.kg, 500) || w.kg < 20) bad(); return { date: w.date, kg: w.kg }; });
   const g = d.goals ?? null;
   if (g && (!num(g.kcal, 20000) || !['protein', 'carbs', 'fat'].every(k => opt(g[k], 5000)))) bad();
-  return { entries, weights, goals: g && Object.fromEntries(NUTRIENTS.map(k => [k, g[k] ?? null])) };
+  const p = d.profile ?? null;
+  if (p && !checkProfile(p)) bad();
+  return { entries, weights, goals: g && { ...Object.fromEntries(NUTRIENTS.map(k => [k, g[k] ?? null])), auto: g.auto === true },
+    profile: p && { birth: p.birth, height: p.height, sex: p.sex, pal: p.pal, sport: p.sport, aim: p.aim } };
 }
+
+// PAL: Mittelwerte der DGE-Bereiche. Sport (30-60 Minuten an 4-5 Tagen pro Woche): +0,3.
+export const ACTIVITY = [
+  [1.25, 'Fast nur sitzen oder liegen'], [1.45, 'Sitzend, z. B. Büro'], [1.65, 'Sitzend, zeitweise gehen oder stehen'],
+  [1.85, 'Überwiegend gehen und stehen'], [2.2, 'Körperlich anstrengende Arbeit']];
+export function ageOn(birth, today) {
+  const [y, m, d] = birth.split('-').map(Number), [Y, M, D] = today.split('-').map(Number);
+  return Y - y - (M < m || (M === m && D < d) ? 1 : 0);
+}
+// Ruheumsatz nach Mifflin-St Jeor (1990), Bedarf = Ruheumsatz x PAL. Nur für Erwachsene.
+export function energy(p, kg, today) {
+  if (!p || !kg) return null;
+  const age = ageOn(p.birth, today);
+  if (age < 18) return null;
+  const rest = 10 * kg + 6.25 * p.height - 5 * age + (p.sex === 'm' ? 5 : -161);
+  const need = rest * (p.pal + (p.sport ? 0.3 : 0)), bmi = kg / (p.height / 100) ** 2;
+  const ten = n => Math.round(n / 10) * 10;
+  let goal = need, note = null;
+  if (p.aim === 'lose' && bmi < 18.5) note = 'underweight';
+  else if (p.aim === 'lose') { goal = need - 500; if (goal < rest) { goal = rest; note = 'floor'; } }
+  return { rest: ten(rest), need: ten(need), goal: ten(goal), note };
+}
+const checkProfile = p => validDate(p.birth) && num(p.height, 250) && p.height >= 100 && ['m', 'w'].includes(p.sex) &&
+  ACTIVITY.some(a => a[0] === p.pal) && typeof p.sport === 'boolean' && ['keep', 'lose'].includes(p.aim);
 
 export function niceTicks(min, max, n = 4) {
   const span = Math.max(max - min, 1), raw = span / n, p = 10 ** Math.floor(Math.log10(raw));

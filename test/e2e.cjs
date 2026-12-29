@@ -9,7 +9,7 @@ const { chromium, devices } = require(process.env.PW), fs = require('fs'), a = r
   const fill = async o => { for (const [k, v] of Object.entries(o)) await p.fill(`dialog [name=${k}]`, v); };
   const save = () => p.click('dialog header .strong'), closed = () => p.waitForSelector('dialog', { state: 'hidden' });
   await p.goto('http://localhost:8123/'); await p.waitForFunction(() => navigator.serviceWorker.controller);
-  await p.click('text=Tagesziel festlegen'); await fill({ kcal: '2.100', protein: '120' }); await save(); await closed();
+  await p.click('text=Ziel selbst festlegen'); await fill({ kcal: '2.100', protein: '120' }); await save(); await closed();
   await p.click('[aria-label^="Frühstück"]'); await fill({ name: 'Haferflocken' }); await save();
   a.match(await p.textContent('dialog .error'), /Kalorien/);
   await p.click('text=Pro 100 g'); await fill({ grams: '60', kcal: '370', protein: '13,5' });
